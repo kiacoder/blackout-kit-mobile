@@ -1,7 +1,7 @@
 # Disposable emulator only. The upstream fixture never connects to external hosts.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
-      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold)
+      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled)
 $ErrorActionPreference = 'Stop'
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
@@ -18,6 +18,7 @@ $name = "blackout-mihomo-lab-$PID"
 $job = $null
 $started = $false
 try {
+    if (!$AlreadyInstalled) {
     foreach ($file in @(
         '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator.apk',
         '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator-instrumentation.apk',
@@ -25,6 +26,7 @@ try {
         '.cache/mihomo-emulator-apks/mihomo-emulator-instrumentation.apk')) {
         & $adb -s $Serial install -r (Join-Path $root $file)
         if ($LASTEXITCODE -ne 0) { throw "Install failed: $file" }
+    }
     }
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN allow
     if ($LASTEXITCODE -ne 0) { throw 'Consent setup failed' }
@@ -46,7 +48,7 @@ try {
         & $exe -s $serial shell am instrument -w -e mode $mode $runner
     } -ArgumentList $adb,$Serial,$runner,$serviceMode
     $ready = $false
-    for ($i=0; $i -lt 85; $i++) {
+    for ($i=0; $i -lt 120; $i++) {
         if ($job.State -ne 'Running' -and $job.State -ne 'NotStarted') { break }
         $status = & $adb -s $Serial shell "run-as $engine sh -c 'test -f files/mihomo-fixture-ready && echo READY'"
         if ($status -contains 'READY') { $ready = $true; break }

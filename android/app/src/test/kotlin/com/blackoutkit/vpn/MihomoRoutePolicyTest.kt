@@ -6,6 +6,14 @@ import org.junit.Test
 
 class MihomoRoutePolicyTest {
     @Test
+    fun protectedSocketModeAllowsOwnUidButRejectsExclusion() {
+        MihomoRoutePolicy.checkApps("self", listOf("self", "fixture"), emptyList(), true)
+        assertThrows(IllegalArgumentException::class.java) {
+            MihomoRoutePolicy.checkApps("self", emptyList(), listOf("self"), true)
+        }
+    }
+
+    @Test
     fun strictResolverValidation() {
         assertEquals(1, MihomoRoutePolicy.dns(listOf("192.0.2.53", "192.0.2.53")).size)
         for (bad in listOf("example.test", "::1", "2001:db8::1", "127.0.0.1", "169.254.1.1", "224.0.0.1", "0.0.0.0")) {

@@ -151,6 +151,14 @@ object EngineRunner {
     private val configOwner = TransientEngineConfig()
     private var directReadyFile: File? = null
 
+    @Volatile
+    private var socketProtector: MihomoSocketProtector? = null
+
+    /** Counts successful Android protect calls, never addresses or credentials. */
+    val directProtectedSocketCount: Int
+        get() =
+            if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.successfulRequests() ?: 0 else 0
+
     fun start(
         context: Context,
         tunFd: Int,
@@ -248,6 +256,7 @@ object EngineRunner {
                 !validation.valid -> failLaunch(validation.message)
                 files.spec == EngineCommands.MIHOMO && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN ->
                     launchDirectMihomo(
+                        context,
                         files,
                         tunFd,
                     )
@@ -284,6 +293,7 @@ object EngineRunner {
         // A private per-config marker confirms the native stack started;
         // external reachability is still established by acceptance tests.
         private fun launchDirectMihomo(
+            context: Context,
             files: LaunchFiles,
             tunFd: Int,
         ): Boolean {
@@ -292,12 +302,15 @@ object EngineRunner {
             val marker = File(files.configFile.absolutePath + ".tun-ready")
             check(isPrivateEnginePath(marker) && !marker.exists()) { "Unexpected direct readiness marker" }
             directReadyFile = marker
+            val broker = MihomoSocketProtector(context as android.net.VpnService)
+            socketProtector = broker
             tun2socksToken =
                 nativeSpawnWithFd(
                     files.enginePath.absolutePath,
                     files.spec
                         .run(files.enginePath, files.configFile)
                         .drop(1)
+                        .plus(listOf("-blackout-protect", broker.name))
                         .toTypedArray(),
                     tunFd,
                     "/dev/null",
@@ -500,6 +513,8 @@ object EngineRunner {
             lastError = "Native child cleanup did not complete within its deadline."
             throw IllegalStateException(lastError)
         }
+        socketProtector?.stop()
+        socketProtector = null
         directReadyFile?.let { marker ->
             check(isPrivateEnginePath(marker) && (!marker.exists() || (marker.isFile && marker.delete()))) {
                 "Direct readiness marker cleanup failed"

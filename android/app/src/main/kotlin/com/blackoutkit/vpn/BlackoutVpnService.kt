@@ -667,7 +667,10 @@ class BlackoutVpnService : VpnService() {
             ticket: VpnSessionExecutor.Ticket,
         ): Boolean {
             lastError = null
-            if (request.protocol == "mihomo" && request.allowed.contains(packageName)) {
+            if (request.protocol == "mihomo" &&
+                !BuildConfig.ENABLE_MIHOMO_DIRECT_TUN &&
+                request.allowed.contains(packageName)
+            ) {
                 lastError =
                     "Mihomo's subprocess must remain outside its VPN. Remove Blackout from the allowed-app list."
                 return false
@@ -766,12 +769,14 @@ class BlackoutVpnService : VpnService() {
             allowed: List<String>,
             disallowed: List<String>,
         ) {
-            MihomoRoutePolicy.checkApps(packageName, allowed, disallowed)
+            MihomoRoutePolicy.checkApps(packageName, allowed, disallowed, BuildConfig.ENABLE_MIHOMO_DIRECT_TUN)
             try {
                 if (allowed.isNotEmpty()) {
-                    allowed.distinct().forEach { builder.addAllowedApplication(it) }
+                    val included = if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) allowed + packageName else allowed
+                    included.distinct().forEach { builder.addAllowedApplication(it) }
                 } else {
-                    (disallowed + packageName).distinct().forEach { builder.addDisallowedApplication(it) }
+                    val excluded = if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) disallowed else disallowed + packageName
+                    excluded.distinct().forEach { builder.addDisallowedApplication(it) }
                 }
             } catch (_: android.content.pm.PackageManager.NameNotFoundException) {
                 throw IllegalArgumentException("Mihomo split tunneling package missing")

@@ -10,6 +10,17 @@ import json
 from pathlib import Path
 
 FILES = {
+    "main.go": (
+        "3ea4798bd885586fd976b8865b28f0250d40f2d97c0850beb90d0c9646f53d17",
+        "func main() {",
+        """var blackoutProtectName string
+
+func main() {
+    if blackoutProtectName != "" {
+        dialer.DefaultSocketHook = blackoutProtectSocket
+    }
+""",
+    ),
     "listener/sing_tun/server_android.go": (
         "758f149f0c296d9f2d3acbb2559f00e078bc7b019dfccc03be14a709e6ecc7c9",
         "func (l *Listener) buildAndroidRules(tunOptions *tun.Options) error {\n",
@@ -51,6 +62,32 @@ def prepare(source: Path, output: Path) -> Path:
         target = output / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         content = content.replace(anchor, patch, 1)
+        if relative == "main.go":
+            content = content.replace('"github.com/metacubex/mihomo/component/age"', '"github.com/metacubex/mihomo/component/age"\n    "github.com/metacubex/mihomo/component/dialer"\n    "time"', 1)
+            content = content.replace("flag.Parse()", 'flag.StringVar(&blackoutProtectName, "blackout-protect", "", "private Android socket protection broker")\n    flag.Parse()', 1)
+            content += """
+// Pass the socket itself, not a process-local fd integer. A missing or rejected
+// acknowledgement fails the original dial; never fall back to an unmarked fd.
+func blackoutProtectSocket(network, address string, raw syscall.RawConn) error {
+    var protectErr error
+    controlErr := raw.Control(func(fd uintptr) {
+        conn, err := net.DialTimeout("unix", "@"+blackoutProtectName, 2*time.Second)
+        if err != nil { protectErr = err; return }
+        defer conn.Close()
+        conn.SetDeadline(time.Now().Add(2*time.Second))
+        unixConn, ok := conn.(*net.UnixConn)
+        if !ok { protectErr = fmt.Errorf("invalid protector transport"); return }
+        n, _, err := unixConn.WriteMsgUnix([]byte{1}, syscall.UnixRights(int(fd)), nil)
+        if err != nil || n != 1 { protectErr = fmt.Errorf("socket protection request failed"); return }
+        response := []byte{0}
+        if _, err = io.ReadFull(conn, response); err != nil || response[0] != 1 {
+            protectErr = fmt.Errorf("socket protection denied")
+        }
+    })
+    if controlErr != nil { return controlErr }
+    return protectErr
+}
+"""
         if relative == "listener/listener.go":
             imports = '\t"net"\n'
             ready = '\ttunLister = lister\n'

@@ -239,10 +239,12 @@ internal object MihomoRoutePolicy {
         self: String,
         allowed: List<String>,
         disallowed: List<String>,
+        protectsSockets: Boolean = false,
     ) {
         require(allowed.size <= MAX_APPS && disallowed.size <= MAX_APPS)
         require(allowed.isEmpty() || disallowed.isEmpty())
-        require(self !in allowed)
+        require(protectsSockets || self !in allowed)
+        require(!protectsSockets || self !in disallowed)
         require((allowed + disallowed).all { it.isNotBlank() && it.length <= MAX_PACKAGE_LENGTH })
     }
 }

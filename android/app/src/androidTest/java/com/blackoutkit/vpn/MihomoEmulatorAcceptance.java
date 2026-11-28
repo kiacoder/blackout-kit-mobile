@@ -86,7 +86,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         start.putExtra(BlackoutVpnService.EXTRA_MIHOMO_CONFIG, CONFIG);
         start.putExtra(BlackoutVpnService.EXTRA_HOLD_ON_ENGINE_FAILURE, true);
         start.putStringArrayListExtra(BlackoutVpnService.EXTRA_ALLOWED_APPS,
-                new ArrayList<>(Arrays.asList(PROBE_PACKAGE)));
+                new ArrayList<>(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN ? Arrays.asList(PROBE_PACKAGE, ENGINE_PACKAGE) : Arrays.asList(PROBE_PACKAGE)));
         start.putStringArrayListExtra(BlackoutVpnService.EXTRA_DNS_SERVERS,
                 new ArrayList<>(Arrays.asList("192.0.2.53")));
         try {
@@ -101,13 +101,37 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
                 require(!stale.exists() && !staleMarker.exists());
             }
+            if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
+                ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+                long ownDeadline = SystemClock.elapsedRealtime() + 8000;
+                boolean ownRouted = false;
+                while (SystemClock.elapsedRealtime() < ownDeadline) {
+                    Network network = cm.getActiveNetwork();
+                    NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+                    ownRouted = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
+                    if (ownRouted) break;
+                    SystemClock.sleep(100);
+                }
+                require(ownRouted);
+                phase = "own-uid-payloads";
+                int before = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
+                payloads();
+                int after = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
+                require(after > before);
+                android.util.Log.i("MihomoAcceptance", "OWN_UID_PROTECTED_PAYLOAD_PASS count=" + after);
+                phase = "own-uid-sentinel";
+                sentinel(context, false);
+            }
             require(ready.createNewFile());
             phase = "probe";
-            deadline = SystemClock.elapsedRealtime() + 45000;
+            deadline = SystemClock.elapsedRealtime() + 75000;
             while (!stop.exists() && SystemClock.elapsedRealtime() < deadline) {
                 if (holdTest) {
                     if (BlackoutVpnService.Companion.isTunnelHeld()) {
-                        require(held.exists() || held.createNewFile());
+                        if (!held.exists()) {
+                            if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) sentinel(context, false);
+                            require(held.createNewFile());
+                        }
                     }
                 } else {
                     require(BlackoutVpnService.Companion.isRunning());
@@ -194,6 +218,10 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 }
             }
         }
+        payloads();
+    }
+
+    private static void payloads() throws Exception {
         byte[] payload = "mihomo-android-fixture-echo".getBytes(StandardCharsets.US_ASCII);
         try (Socket socket = new Socket()) {
             socket.connect(new InetSocketAddress("192.0.2.80", 41004), 5000);
@@ -228,7 +256,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     }
 
     static void sentinel(Context context, boolean expected) {
-        require(PROBE_PACKAGE.equals(context.getPackageName()));
+        require(PROBE_PACKAGE.equals(context.getPackageName()) || ENGINE_PACKAGE.equals(context.getPackageName()));
         long until = SystemClock.elapsedRealtime() + (expected ? 8000 : 3000);
         do {
             boolean reachable = false;

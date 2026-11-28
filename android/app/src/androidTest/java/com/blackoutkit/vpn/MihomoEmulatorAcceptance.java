@@ -40,19 +40,28 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     private String phase = "start";
     private boolean holdTest;
     private boolean handoverTest;
+    private boolean brokerTest;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         holdTest = args != null && "hold".equals(args.getString("mode"));
         handoverTest = args != null && "handover".equals(args.getString("mode"));
+        brokerTest = args != null && "broker".equals(args.getString("mode"));
         start();
     }
 
     @Override public void onStart() {
         Bundle result = new Bundle();
         try {
-            serve();
-            result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_PASS\n");
+            if (brokerTest) {
+                require(ENGINE_PACKAGE.equals(getTargetContext().getPackageName()));
+                require(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN);
+                MihomoBrokerAcceptance.run();
+                result.putString("stream", "\nMIHOMO_BROKER_NEGATIVE_PASS\n");
+            } else {
+                serve();
+                result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_PASS\n");
+            }
             finish(Activity.RESULT_OK, result);
         } catch (Exception | LinkageError | AssertionError failure) {
             result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_FAIL phase=" + phase

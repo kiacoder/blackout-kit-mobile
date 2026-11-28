@@ -14,8 +14,10 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /** Experimental same-UID descriptor broker. No network listener or raw fd numbers. */
 internal class MihomoSocketProtector(
-    private val service: VpnService,
+    private val protectSocket: (Int) -> Boolean,
 ) {
+    constructor(service: VpnService) : this({ fd -> service.protect(fd) })
+
     val name = "blackout-protect-" + UUID.randomUUID()
     private val server = LocalServerSocket(name)
     private val running = AtomicBoolean(true)
@@ -53,7 +55,7 @@ internal class MihomoSocketProtector(
                 val protected =
                     request == REQUEST &&
                         descriptors.size == 1 &&
-                        ParcelFileDescriptor.dup(descriptors.single()).use { service.protect(it.fd) }
+                        ParcelFileDescriptor.dup(descriptors.single()).use { protectSocket(it.fd) }
                 if (protected) accepted.incrementAndGet()
                 socket.outputStream.write(if (protected) ACK else 0)
             } finally {

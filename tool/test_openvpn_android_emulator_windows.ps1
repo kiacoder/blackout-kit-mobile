@@ -4,7 +4,9 @@
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
     [switch]$DisposableEmulator,
-    [ValidateSet("cert:tcp","encrypted-login:udp","login-only:tcp","hold:tcp","tls-auth:udp","tls-crypt:udp","tls-crypt-v2:udp","tls13:tcp","handover:tcp")][string[]]$Cases = @("cert:tcp","encrypted-login:udp","login-only:tcp","hold:tcp")
+    [string]$Apk,
+    [string]$TestApk,
+    [ValidateSet("cert:tcp","encrypted-login:udp","login-only:tcp","hold:tcp","tls-auth:udp","tls-crypt:udp","tls-crypt-v2:udp","tls13:tcp","handover:tcp","dualstack:tcp")][string[]]$Cases = @("cert:tcp","encrypted-login:udp","login-only:tcp","hold:tcp")
 )
 $ErrorActionPreference = 'Stop'
 if (!$DisposableEmulator) { throw 'Explicit disposable-emulator confirmation required.' }
@@ -13,8 +15,8 @@ $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
 $package = 'com.blackoutkit.vpn.openvpntest'
 $runner = "$package.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
-$apk = Join-Path $root '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator.apk'
-$test = Join-Path $root '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator-instrumentation.apk'
+$apk = if ($Apk) { (Resolve-Path -LiteralPath $Apk).Path } else { Join-Path $root '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator.apk' }
+$test = if ($TestApk) { (Resolve-Path -LiteralPath $TestApk).Path } else { Join-Path $root '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator-instrumentation.apk' }
 if ((& $adb -s $Serial shell getprop ro.kernel.qemu).Trim() -ne '1' -or
     (& $adb -s $Serial shell getprop ro.product.cpu.abi).Trim() -ne 'x86_64') {
     throw 'Expected an x86-64 Android emulator.'

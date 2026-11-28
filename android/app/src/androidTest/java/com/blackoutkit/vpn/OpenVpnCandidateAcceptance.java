@@ -172,11 +172,20 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
             require(vpnDefault);
             phase = "dns";
             require(link != null && link.getDnsServers().contains(InetAddress.getByName(expectedDns)));
+            require(link.getDnsServers().size() == ("dualstack".equals(mode) ? 2 : 1));
             if (customDns) require(!link.getDnsServers().contains(InetAddress.getByName("10.77.0.1")));
             phase = "ipv4-default";
             require(link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
                     && r.getDestination().getAddress().getAddress().length == 4));
             payloads(expectedDns);
+            if ("dualstack".equals(mode)) {
+                phase = "ipv6-routes";
+                require(link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
+                        && r.getDestination().getAddress().getAddress().length == 16));
+                require(link.getDnsServers().contains(InetAddress.getByName("fd77:77::1")));
+                phase = "ipv6-payloads";
+                ipv6Payloads();
+            }
             if ("handover".equals(mode)) handover(context, expectedDns);
             if (hold) {
                 phase = "connected-sentinel";
@@ -256,6 +265,29 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         }
         phase = "dns-packet";
         dnsPacket(expectedDns);
+    }
+
+    private static void ipv6Payloads() throws Exception {
+        byte[] payload = "openvpn-ipv6-fixture".getBytes(StandardCharsets.US_ASCII);
+        InetAddress target = InetAddress.getByName("fd77:77::1");
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress(target, 41004), 5000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(payload);
+            byte[] returned = new byte[payload.length];
+            new DataInputStream(socket.getInputStream()).readFully(returned);
+            require(Arrays.equals(payload, returned));
+        }
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.connect(target, 41002);
+            socket.setSoTimeout(5000);
+            socket.send(new DatagramPacket(payload, payload.length));
+            DatagramPacket reply = new DatagramPacket(new byte[128], 128);
+            socket.receive(reply);
+            require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
+        }
+        dnsPacket("fd77:77::1");
+        android.util.Log.i("OpenVpnAcceptance", "OPENVPN_IPV6_PAYLOAD_PASS");
     }
 
     private void handover(Context context, String expectedDns) throws Exception {

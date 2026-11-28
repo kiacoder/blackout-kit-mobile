@@ -6,7 +6,7 @@ umask 077
 [[ "$(cat /proc/sys/net/ipv4/ip_forward)" == 0 ]] || { echo 'Refusing forwarding-enabled server'; exit 2; }
 mode="${1:-cert}"
 transport="${2:-tcp}"
-case "$mode" in cert|encrypted-login|login-only|hold|tls-auth|tls-crypt|tls-crypt-v2|tls13|handover) ;; *) exit 2 ;; esac
+case "$mode" in cert|encrypted-login|login-only|hold|tls-auth|tls-crypt|tls-crypt-v2|tls13|handover|dualstack) ;; *) exit 2 ;; esac
 case "$transport" in tcp|udp) ;; *) exit 2 ;; esac
 work="$(mktemp -d)"
 server_pid=
@@ -52,6 +52,7 @@ case "$mode" in
     extra+=(--tls-crypt-v2 control-v2-server.key)
     ;;
   tls13) extra+=(--tls-version-min 1.3) ;;
+  dualstack) extra+=(--server-ipv6 fd77:77::/64 --push 'dhcp-option DNS fd77:77::1') ;;
 esac
 server_proto=udp
 client_proto=udp
@@ -60,12 +61,13 @@ cat > echo.py <<'PY'
 import socket
 import struct
 import threading
+import sys
 from pathlib import Path
 
-def tcp_echo():
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+def tcp_echo(address="10.77.0.1", family=socket.AF_INET):
+    with socket.socket(family, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        listener.bind(("10.77.0.1", 41004))
+        listener.bind((address, 41004))
         listener.listen(4)
         while True:
             conn, _ = listener.accept()
@@ -90,7 +92,7 @@ def stop_control():
                 Path("stop-server").touch()
 
 def dns_echo(address):
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
+    with socket.socket(socket.AF_INET6 if ':' in address else socket.AF_INET, socket.SOCK_DGRAM) as udp:
         udp.bind((address, 53))
         while True:
             data, addr = udp.recvfrom(2048)
@@ -108,16 +110,26 @@ threading.Thread(target=dns_echo, args=("10.77.0.1",), daemon=True).start()
 threading.Thread(target=dns_echo, args=("10.77.0.53",), daemon=True).start()
 threading.Thread(target=tcp_echo, daemon=True).start()
 threading.Thread(target=stop_control, daemon=True).start()
-with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp:
-    udp.bind(("10.77.0.1", 41002))
-    while True:
-        data, addr = udp.recvfrom(2048)
-        udp.sendto(data, addr)
+
+def udp_echo(address, family):
+    with socket.socket(family, socket.SOCK_DGRAM) as udp:
+        udp.bind((address, 41002))
+        while True:
+            data, addr = udp.recvfrom(2048)
+            udp.sendto(data, addr)
+
+if sys.argv[1] == 'dualstack':
+    threading.Thread(target=tcp_echo, args=('fd77:77::1', socket.AF_INET6), daemon=True).start()
+    threading.Thread(target=udp_echo, args=('fd77:77::1', socket.AF_INET6), daemon=True).start()
+    threading.Thread(target=dns_echo, args=('fd77:77::1',), daemon=True).start()
+udp_echo('10.77.0.1', socket.AF_INET)
 PY
+redirect='redirect-gateway def1'
+if [[ "$mode" == dualstack ]]; then redirect='redirect-gateway def1 ipv6'; fi
 openvpn --dev tun0 --disable-dco --port 11940 --proto "$server_proto" \
   --topology subnet --server 10.77.0.0 255.255.255.0 --ca ca.pem --cert server.pem --key server.key \
   --dh none --tls-version-min 1.2 --data-ciphers AES-256-GCM:AES-128-GCM \
-  --push 'redirect-gateway def1' --push 'dhcp-option DNS 10.77.0.1' \
+  --push "$redirect" --push 'dhcp-option DNS 10.77.0.1' \
   --keepalive 2 8 --verb 3 "${extra[@]}" > server.log 2>&1 &
 server_pid=$!
 for i in $(seq 1 100); do
@@ -127,7 +139,7 @@ for i in $(seq 1 100); do
 done
 grep -q 'Initialization Sequence Completed' server.log
 ip addr add 10.77.0.53/32 dev tun0
-python3 echo.py &
+python3 echo.py "$mode" &
 echo_pid=$!
 sleep .3
 kill -0 "$echo_pid"

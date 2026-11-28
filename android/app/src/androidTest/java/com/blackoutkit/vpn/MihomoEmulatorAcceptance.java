@@ -225,9 +225,14 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
             LinkProperties lp = network == null ? null : cm.getLinkProperties(network);
             routed = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                && lp != null && lp.getDnsServers().contains(InetAddress.getByName("192.0.2.53"))
+                && lp != null && lp.getDnsServers().size() == 1
+                && lp.getDnsServers().contains(InetAddress.getByName("192.0.2.53"))
                 && lp.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
                     && r.getDestination().getAddress().getAddress().length == 4);
+            if (routed && directProbe) {
+                routed = lp.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
+                        && r.getDestination().getAddress().getAddress().length == 16);
+            }
             if (routed) break;
             SystemClock.sleep(100);
         }

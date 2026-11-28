@@ -1,8 +1,9 @@
 # Disposable emulator only. The upstream fixture never connects to external hosts.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
-      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled)
+      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover)
 $ErrorActionPreference = 'Stop'
+if ($Handover -and (!$DirectTun -or $Hold)) { throw 'Handover requires direct mode without Hold' }
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,6 +18,7 @@ $probe = 'com.blackoutkit.vpn.openvpntest'
 $name = "blackout-mihomo-lab-$PID"
 $job = $null
 $started = $false
+$restoreWifi = $false
 try {
     if (!$AlreadyInstalled) {
     foreach ($file in @(
@@ -33,7 +35,7 @@ try {
     & docker run --rm -d --name $name --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 -p 127.0.0.1:11940:11940/tcp -p 127.0.0.1:11940:11940/udp -v "${root}:/repo:ro" blackout-openvpn-server-lab:review python3 /repo/tool/mihomo_android_socks_fixture.py | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed to start' }
     $started = $true
-    & $adb -s $Serial shell run-as $engine rm -f files/mihomo-fixture-ready files/mihomo-fixture-stop files/mihomo-fixture-held
+    & $adb -s $Serial shell run-as $engine rm -f files/mihomo-fixture-ready files/mihomo-fixture-stop files/mihomo-fixture-held files/mihomo-fixture-change files/mihomo-fixture-armed files/mihomo-fixture-recovered
     if ($LASTEXITCODE -ne 0) { throw 'Could not reset fixture markers' }
     $probeRunner = "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     function Assert-Sentinel([string]$mode) {
@@ -43,7 +45,7 @@ try {
     }
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $runner = "$engine.test/com.blackoutkit.vpn.MihomoEmulatorAcceptance"
-    $serviceMode = if ($Hold) { 'hold' } else { 'normal' }
+    $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } else { 'normal' }
     $job = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
         & $exe -s $serial shell am instrument -w -e mode $mode $runner
     } -ArgumentList $adb,$Serial,$runner,$serviceMode
@@ -59,6 +61,42 @@ try {
     $result = & $adb -s $Serial shell am instrument -w -e mode $mode "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     $result
     if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') { & docker logs $name; throw 'Probe failed' }
+    if ($Handover) {
+        $wifi = (& $adb -s $Serial shell cmd wifi status) -join "`n"
+        if ($wifi -notmatch 'Wifi is enabled' -or $wifi -notmatch 'AndroidWifi') {
+            throw 'Synthetic AndroidWifi baseline unavailable'
+        }
+        Start-Sleep -Seconds 6
+        & $adb -s $Serial shell run-as $engine touch files/mihomo-fixture-change
+        if ($LASTEXITCODE -ne 0) { throw 'Could not arm handover test' }
+        $armed = $false
+        for ($i=0; $i -lt 20; $i++) {
+            $status = & $adb -s $Serial shell "run-as $engine sh -c 'test -f files/mihomo-fixture-armed && echo ARMED'"
+            if ($status -contains 'ARMED') { $armed = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (!$armed) { throw 'Handover test did not arm' }
+        $restoreWifi = $true
+        & $adb -s $Serial shell svc wifi disable
+        if ($LASTEXITCODE -ne 0) { throw 'Synthetic Wi-Fi loss failed' }
+        Start-Sleep -Seconds 8
+        $wifi = (& $adb -s $Serial shell cmd wifi status) -join "`n"
+        if ($wifi -notmatch 'Wifi is disabled') { throw 'Wi-Fi loss not established' }
+        & $adb -s $Serial shell svc wifi enable
+        if ($LASTEXITCODE -ne 0) { throw 'Synthetic Wi-Fi restoration failed' }
+        $recovered = $false
+        for ($i=0; $i -lt 90; $i++) {
+            if ($job.State -ne 'Running' -and $job.State -ne 'NotStarted') { break }
+            $status = & $adb -s $Serial shell "run-as $engine sh -c 'test -f files/mihomo-fixture-recovered && echo RECOVERED'"
+            if ($status -contains 'RECOVERED') { $recovered = $true; break }
+            Start-Sleep -Milliseconds 500
+        }
+        if (!$recovered) { Receive-Job $job; throw 'Handover recovery unverified' }
+        $result = & $adb -s $Serial shell am instrument -w -e mode mihomo-direct-probe $probeRunner
+        $result
+        if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') { throw 'Post-handover independent probe failed' }
+        Write-Output 'MIHOMO_RETAINED_HANDOVER_PASS'
+    }
     if ($Hold) {
         Assert-Sentinel 'mihomo-sentinel-blocked'
         $child = (& $adb -s $Serial shell run-as $engine pidof libmihomo.so).Trim()
@@ -93,6 +131,7 @@ try {
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }
     Write-Output 'MIHOMO_ANDROID_ACCEPTANCE_PASS'
 } finally {
+    if ($restoreWifi) { & $adb -s $Serial shell svc wifi enable }
     & $adb -s $Serial shell am force-stop $engine
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force }

@@ -6,7 +6,7 @@ umask 077
 [[ "$(cat /proc/sys/net/ipv4/ip_forward)" == 0 ]] || { echo 'Refusing forwarding-enabled server'; exit 2; }
 mode="${1:-cert}"
 transport="${2:-tcp}"
-case "$mode" in cert|encrypted-login|login-only|hold|tls-auth|tls-crypt|tls-crypt-v2|tls13) ;; *) exit 2 ;; esac
+case "$mode" in cert|encrypted-login|login-only|hold|tls-auth|tls-crypt|tls-crypt-v2|tls13|handover) ;; *) exit 2 ;; esac
 case "$transport" in tcp|udp) ;; *) exit 2 ;; esac
 work="$(mktemp -d)"
 server_pid=

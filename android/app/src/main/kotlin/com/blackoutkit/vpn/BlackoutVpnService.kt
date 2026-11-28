@@ -136,6 +136,10 @@ class BlackoutVpnService : VpnService() {
         var isOpenVpnRecovering: Boolean = false
             private set
 
+        @Volatile
+        var isMihomoRecovering: Boolean = false
+            private set
+
         // Live process state only: a preference cannot prove a descriptor is open.
         @Volatile
         var isTunnelHeld: Boolean = false
@@ -406,6 +410,7 @@ class BlackoutVpnService : VpnService() {
         cleanupPending = true
         isRunning = false
         isOpenVpnRecovering = false
+        isMihomoRecovering = false
         isTunnelHeld = false
         activeNativeTunnel = false
         isTunnelCleanupPending = true
@@ -812,7 +817,7 @@ class BlackoutVpnService : VpnService() {
             // startup is caught too.
             holdTunnelOnFailure = request.holdOnFailure
             XrayEngine.unexpectedStopListener = { reason -> monitor.onEngineDied(reason, ticket) }
-            EngineRunner.onUnexpectedExit = { reason -> monitor.onEngineDied(reason, ticket) }
+            monitor.bindProxyExit(ticket)
 
             // The Xray tun inbound takes OWNERSHIP of the fd it is handed and
             // closes it when the core stops. Handing it the raw fd of `tun`
@@ -872,6 +877,9 @@ class BlackoutVpnService : VpnService() {
             activeDisplayName = displayName
             connectedAtMs = System.currentTimeMillis()
             lastError = null
+            if (protocol == "mihomo" && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
+                monitor.installPoll(MihomoHandover(request, ticket, monitor))
+            }
             Log.i(TAG, "Proxy tunnel connected")
             ticket.publish { notifyStatus("connected") }
             return true
@@ -1080,7 +1088,16 @@ class BlackoutVpnService : VpnService() {
     }
 
     private inner class EngineMonitor {
-        @Volatile private var nativeMonitor: Runnable? = null
+        @Volatile var nativeMonitor: Runnable? = null
+            private set
+        private var proxyEpoch = 0L
+
+        fun bindProxyExit(ticket: VpnSessionExecutor.Ticket) {
+            val epoch = ++proxyEpoch
+            EngineRunner.onUnexpectedExit = { reason ->
+                onEngineDied(reason, ticket) { epoch == proxyEpoch }
+            }
+        }
 
         /**
          * The proxy engine stopped on its own.
@@ -1096,8 +1113,14 @@ class BlackoutVpnService : VpnService() {
         fun onEngineDied(
             reason: String,
             ticket: VpnSessionExecutor.Ticket,
+            valid: () -> Boolean = { true },
         ) {
             sessions.forCurrent(ticket) {
+                if (!valid()) return@forCurrent
+                if (activeProtocol == "mihomo" && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
+                    cancel()
+                    isMihomoRecovering = false
+                }
                 lastError = reason
                 if (holdTunnelOnFailure && (tun != null || openVpnCallbacks?.hasTunnel == true)) {
                     isRunning = false
@@ -1164,6 +1187,10 @@ class BlackoutVpnService : VpnService() {
                         }
                     }
                 }
+            installPoll(poll)
+        }
+
+        fun installPoll(poll: Runnable) {
             nativeMonitor?.let { mainHandler.removeCallbacks(it) }
             nativeMonitor = poll
             mainHandler.postDelayed(poll, NATIVE_MONITOR_INTERVAL_MS)
@@ -1192,12 +1219,10 @@ class BlackoutVpnService : VpnService() {
                         }
                     }
                 }
-            nativeMonitor?.let { mainHandler.removeCallbacks(it) }
-            nativeMonitor = poll
-            mainHandler.postDelayed(poll, NATIVE_MONITOR_INTERVAL_MS)
+            installPoll(poll)
         }
 
-        private fun scheduleOpenVpnPoll(
+        fun scheduleOpenVpnPoll(
             poll: Runnable,
             ticket: VpnSessionExecutor.Ticket,
         ) {
@@ -1247,8 +1272,83 @@ class BlackoutVpnService : VpnService() {
         }
 
         fun cancel() {
+            proxyEpoch++
             nativeMonitor?.let { mainHandler.removeCallbacks(it) }
             nativeMonitor = null
+        }
+    }
+
+    /**
+     * Direct-mode recovery keeps the Android descriptor and its engine duplicate
+     * owned by the service. Only the native child and its broker are restarted.
+     * Passive network membership is a trigger, not evidence of reachability.
+     */
+    private inner class MihomoHandover(
+        private val request: StartRequest,
+        private val ticket: VpnSessionExecutor.Ticket,
+        private val owner: EngineMonitor,
+    ) : Runnable {
+        private val changes = OpenVpnNetworkChanges()
+
+        override fun run() {
+            if (!(owner.nativeMonitor === this) || !ticket.isCurrent()) return
+            sessions.forCurrent(ticket) {
+                if (!(owner.nativeMonitor === this) || !isRunning || isTunnelHeld) return@forCurrent
+                if (changes.observe(availableNetworks.underlyingSnapshot())) {
+                    recover()
+                } else {
+                    owner.scheduleOpenVpnPoll(this, ticket)
+                }
+            }
+        }
+
+        private fun recover() {
+            isMihomoRecovering = true
+            isRunning = false
+            ticket.publish { notifyStatus("reconnecting") }
+            // Invalidate callbacks from the old native child before stopping it.
+            owner.bindProxyExit(ticket)
+            val fd = engineTunFd
+            val started =
+                try {
+                    fd != null && ticket.isCurrent() && engines.startEngine(request, fd.fd)
+                } catch (_: Exception) {
+                    false
+                } catch (_: LinkageError) {
+                    false
+                }
+            if (!ticket.isCurrent()) return
+            isMihomoRecovering = false
+            if (started) {
+                isRunning = true
+                connectedAtMs = System.currentTimeMillis()
+                lastError = null
+                ticket.publish { notifyStatus("connected") }
+                owner.scheduleOpenVpnPoll(this, ticket)
+            } else {
+                settleFailure()
+            }
+        }
+
+        private fun settleFailure() {
+            owner.cancel()
+            val stopped =
+                try {
+                    EngineRunner.stop()
+                    true
+                } catch (_: Exception) {
+                    false
+                } catch (_: LinkageError) {
+                    false
+                }
+            if (stopped) {
+                owner.onEngineDied("Mihomo network-change recovery failed", ticket)
+            } else {
+                cleanupPending = true
+                isTunnelCleanupPending = true
+                lastError = "Mihomo recovery cleanup pending; system VPN lockdown is required"
+                ticket.publish { notifyStatus("error") }
+            }
         }
     }
 

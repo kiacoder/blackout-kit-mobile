@@ -86,7 +86,7 @@ class VpnPlugin :
                 when {
                     BlackoutVpnService.isTunnelCleanupPending -> "cleanup_pending"
                     BlackoutVpnService.isTunnelHeld -> "blocked"
-                    BlackoutVpnService.isOpenVpnRecovering -> "reconnecting"
+                    BlackoutVpnService.isOpenVpnRecovering || BlackoutVpnService.isMihomoRecovering -> "reconnecting"
                     BlackoutVpnService.isRunning -> "connected"
                     else -> null
                 }
@@ -308,7 +308,7 @@ class VpnPlugin :
             mapOf(
                 "isConnected" to BlackoutVpnService.isRunning,
                 "isRunning" to BlackoutVpnService.isRunning,
-                "isRecovering" to BlackoutVpnService.isOpenVpnRecovering,
+                "isRecovering" to (BlackoutVpnService.isOpenVpnRecovering || BlackoutVpnService.isMihomoRecovering),
                 "isTunnelHeld" to BlackoutVpnService.isTunnelHeld,
                 "isCleanupPending" to BlackoutVpnService.isTunnelCleanupPending,
                 "activeNativeTunnel" to BlackoutVpnService.activeNativeTunnel,

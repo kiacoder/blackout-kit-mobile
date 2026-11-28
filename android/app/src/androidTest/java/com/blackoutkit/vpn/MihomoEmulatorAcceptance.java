@@ -39,10 +39,12 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         + "\"rules\":[\"MATCH,selected\"]}";
     private String phase = "start";
     private boolean holdTest;
+    private boolean handoverTest;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         holdTest = args != null && "hold".equals(args.getString("mode"));
+        handoverTest = args != null && "handover".equals(args.getString("mode"));
         start();
     }
 
@@ -69,6 +71,12 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         ready.delete();
         stop.delete();
         held.delete();
+        File change = new File(context.getFilesDir(), "mihomo-fixture-change");
+        File armed = new File(context.getFilesDir(), "mihomo-fixture-armed");
+        File recovered = new File(context.getFilesDir(), "mihomo-fixture-recovered");
+        change.delete();
+        armed.delete();
+        recovered.delete();
         File direct = new File(context.getNoBackupFilesDir(), "direct-mihomo");
         File stale = new File(direct, "session-123.json");
         File staleMarker = new File(direct, "session-123.json.tun-ready");
@@ -124,9 +132,28 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             }
             require(ready.createNewFile());
             phase = "probe";
-            deadline = SystemClock.elapsedRealtime() + 75000;
+            deadline = SystemClock.elapsedRealtime() + (handoverTest ? 120000 : 75000);
+            long priorConnected = 0;
+            long priorHandle = 0;
             while (!stop.exists() && SystemClock.elapsedRealtime() < deadline) {
-                if (holdTest) {
+                if (handoverTest) {
+                    phase = "handover";
+                    if (change.exists() && !armed.exists()) {
+                        priorConnected = BlackoutVpnService.Companion.getConnectedAtMs();
+                        priorHandle = vpnHandle(context);
+                        require(priorConnected > 0 && priorHandle != 0);
+                        require(armed.createNewFile());
+                    }
+                    if (armed.exists() && !recovered.exists() &&
+                            BlackoutVpnService.Companion.isRunning() &&
+                            BlackoutVpnService.Companion.getConnectedAtMs() > priorConnected) {
+                        require(vpnHandle(context) == priorHandle);
+                        payloads();
+                        sentinel(context, false);
+                        require(vpnHandle(context) == priorHandle);
+                        require(recovered.createNewFile());
+                    }
+                } else if (holdTest) {
                     if (BlackoutVpnService.Companion.isTunnelHeld()) {
                         if (!held.exists()) {
                             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) sentinel(context, false);
@@ -140,12 +167,16 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             }
             require(stop.exists());
             if (holdTest) require(held.exists());
+            if (handoverTest) require(recovered.exists());
         } finally {
             String prior = phase;
             phase = "stop";
             ready.delete();
             stop.delete();
             held.delete();
+            change.delete();
+            armed.delete();
+            recovered.delete();
             CountDownLatch ended = new CountDownLatch(1);
             boolean[] success = {false};
             BlackoutVpnService.Companion.setOnTeardownComplete(ok -> {
@@ -165,6 +196,14 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             }
             phase = prior;
         }
+    }
+
+    private static long vpnHandle(Context context) {
+        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+        Network network = cm.getActiveNetwork();
+        NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        return caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) ?
+            network.getNetworkHandle() : 0;
     }
 
     static void probe(Context context, boolean directProbe) throws Exception {

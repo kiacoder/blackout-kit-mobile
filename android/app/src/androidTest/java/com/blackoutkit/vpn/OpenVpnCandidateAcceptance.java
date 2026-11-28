@@ -176,27 +176,8 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
             phase = "ipv4-default";
             require(link.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
                     && r.getDestination().getAddress().getAddress().length == 4));
-            phase = "tcp";
-            byte[] payload = "android-openvpn-echo".getBytes(StandardCharsets.UTF_8);
-            try (Socket socket = new Socket()) {
-                socket.connect(new InetSocketAddress("10.77.0.1", 41004), 5000);
-                socket.setSoTimeout(5000);
-                socket.getOutputStream().write(payload);
-                byte[] returned = new byte[payload.length];
-                new DataInputStream(socket.getInputStream()).readFully(returned);
-                require(Arrays.equals(payload, returned));
-            }
-            phase = "udp";
-            try (DatagramSocket socket = new DatagramSocket()) {
-                socket.setSoTimeout(5000);
-                socket.connect(InetAddress.getByName("10.77.0.1"), 41002);
-                socket.send(new DatagramPacket(payload, payload.length));
-                DatagramPacket reply = new DatagramPacket(new byte[128], 128);
-                socket.receive(reply);
-                require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
-            }
-            phase = "dns-packet";
-            dnsPacket(expectedDns);
+            payloads(expectedDns);
+            if ("handover".equals(mode)) handover(context, expectedDns);
             if (hold) {
                 phase = "connected-sentinel";
                 require(!sentinelReachable());
@@ -250,6 +231,66 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 require(reachable);
             }
             phase = prior;
+        }
+    }
+
+    private void payloads(String expectedDns) throws Exception {
+        phase = "tcp";
+        byte[] payload = "android-openvpn-echo".getBytes(StandardCharsets.UTF_8);
+        try (Socket socket = new Socket()) {
+            socket.connect(new InetSocketAddress("10.77.0.1", 41004), 5000);
+            socket.setSoTimeout(5000);
+            socket.getOutputStream().write(payload);
+            byte[] returned = new byte[payload.length];
+            new DataInputStream(socket.getInputStream()).readFully(returned);
+            require(Arrays.equals(payload, returned));
+        }
+        phase = "udp";
+        try (DatagramSocket socket = new DatagramSocket()) {
+            socket.setSoTimeout(5000);
+            socket.connect(InetAddress.getByName("10.77.0.1"), 41002);
+            socket.send(new DatagramPacket(payload, payload.length));
+            DatagramPacket reply = new DatagramPacket(new byte[128], 128);
+            socket.receive(reply);
+            require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
+        }
+        phase = "dns-packet";
+        dnsPacket(expectedDns);
+    }
+
+    private void handover(Context context, String expectedDns) throws Exception {
+        phase = "handover";
+        java.io.File ready = new java.io.File(context.getFilesDir(), "ovpn-fixture-ready");
+        java.io.File restored = new java.io.File(context.getFilesDir(), "ovpn-fixture-restored");
+        require(!ready.exists() && !restored.exists());
+        long before = BlackoutVpnService.Companion.getConnectedAtMs();
+        require(before > 0 && ready.createNewFile());
+        try {
+            long deadline = SystemClock.elapsedRealtime() + 80000;
+            while (SystemClock.elapsedRealtime() < deadline) {
+                require(!BlackoutVpnService.Companion.isTunnelHeld());
+                require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
+                if (restored.exists() && BlackoutVpnService.Companion.isRunning()
+                        && BlackoutVpnService.Companion.getConnectedAtMs() > before) {
+                    ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+                    Network network = cm.getActiveNetwork();
+                    NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+                    LinkProperties lp = network == null ? null : cm.getLinkProperties(network);
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                            && lp != null && lp.getDnsServers().contains(InetAddress.getByName(expectedDns))) {
+                        payloads(expectedDns);
+                        phase = "handover-sentinel";
+                        require(!sentinelReachable());
+                        android.util.Log.i("OpenVpnAcceptance", "OPENVPN_HANDOVER_PAYLOAD_PASS");
+                        return;
+                    }
+                }
+                SystemClock.sleep(100);
+            }
+            throw new AssertionError("OpenVPN did not confirm recovery");
+        } finally {
+            ready.delete();
+            restored.delete();
         }
     }
 

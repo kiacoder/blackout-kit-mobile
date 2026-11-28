@@ -153,11 +153,13 @@ android {
         }
         sourceSets.debug.jniLibs.srcDir nativeDir
     }
-    if (project.findProperty("enableMihomoDirectTun") == "true" &&
-            project.findProperty("enableMihomoEmulator") != "true") {
-        throw new GradleException("Mihomo direct TUN is a disposable emulator experiment only")
-    }
     def mihomoEmulator = project.findProperty("enableMihomoEmulator") == "true"
+    def directMihomo = project.findProperty("enableMihomoDirectTun") == "true"
+    def directArmCandidate = directMihomo && !mihomoEmulator
+    if (directMihomo && (project.findProperty("enableMihomo") != "true" ||
+            (directArmCandidate && project.findProperty("enableDualEngineTest") != "true"))) {
+        throw new GradleException("Direct Mihomo requires an isolated emulator or dual ARM candidate")
+    }
     if (mihomoEmulator && (project.findProperty("enableMihomo") != "true" ||
             project.findProperty("enableOpenVpnCandidate") == "true" ||
             project.findProperty("target-platform") != "android-x64" ||
@@ -168,9 +170,12 @@ android {
         throw new GradleException("Mihomo emulator requires isolated x86-64 debug tasks")
     }
     if (project.findProperty("enableMihomo") == "true") {
-        def mihomoDir = rootProject.file(project.findProperty("enableMihomoDirectTun") == "true" ?
-                "../.cache/mihomo-direct-emulator-jni" :
-                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni"))
+        def mihomoDir = rootProject.file(directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
+                (directMihomo ? "../.cache/mihomo-direct-emulator-jni" :
+                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni")))
+        if (directArmCandidate && !new File(mihomoDir, "DIRECT_BUILD_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing direct ARM candidate provenance")
+        }
         (mihomoEmulator ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]).each { abi ->
             (mihomoEmulator ? ["libmihomo.so", "libtun2socks.so"] : ["libmihomo.so"]).each { lib ->
                 if (!new File(mihomoDir, "${abi}/${lib}").isFile()) {
@@ -227,6 +232,9 @@ android {
             if (project.findProperty("enableProcessGuardExperiment") == "true") {
                 applicationIdSuffix ".guardtest"
                 versionNameSuffix "-guard-test"
+            } else if (directArmCandidate) {
+                applicationIdSuffix ".dualdirecttest"
+                versionNameSuffix "-dual-direct-test.1"
             } else if (dualCandidate) {
                 applicationIdSuffix ".dualenginetest"
                 versionNameSuffix "-dual-engine-test.1"
@@ -249,6 +257,7 @@ android {
             }
             // Never enable an unverified tunnel in a distribution build.
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_NATIVE_TUNNELS", "false"
+            buildConfigField "boolean", "ENABLE_MIHOMO_DIRECT_TUN", "false"
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_MIHOMO", "false"
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_OPENVPN", "false"
             signingConfig = hasReleaseKey ? signingConfigs.release : signingConfigs.debug

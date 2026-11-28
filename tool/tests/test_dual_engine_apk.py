@@ -4,9 +4,10 @@ import unittest
 import zipfile
 from pathlib import Path
 
+from tool.prepare_mihomo_direct_overlay import FILES
 from tool.stage_mihomo import ABIS, PIN, VERSION, GO
 from tool.stage_openvpn_candidate import LIB
-from tool.verify_dual_engine_apk import PACKAGE, verify
+from tool.verify_dual_engine_apk import DIRECT_PACKAGE, PACKAGE, verify
 
 
 class DualEngineApkTests(unittest.TestCase):
@@ -33,6 +34,22 @@ class DualEngineApkTests(unittest.TestCase):
 
             write(files)
             self.assertEqual(verify(apk, records, manifest, badging)["package"], PACKAGE)
+            direct_badging = badging.replace(PACKAGE, DIRECT_PACKAGE)
+            direct_manifest = {**manifest, "mode": "direct-tun",
+                               "overlayFiles": {name: "a" * 64 for name in FILES}}
+            self.assertEqual(verify(apk, records, direct_manifest, direct_badging, direct=True)["package"],
+                             DIRECT_PACKAGE)
+            for wrong_manifest in (
+                manifest, {**manifest, "mode": "direct-tun"},
+                {**direct_manifest, "overlayFiles": {"main.go": "a" * 64}},
+                {**direct_manifest, "overlayFiles": {name: "x" * 64 for name in FILES}},
+            ):
+                with self.assertRaises(ValueError):
+                    verify(apk, records, wrong_manifest, direct_badging, direct=True)
+            with self.assertRaises(ValueError):
+                verify(apk, records, direct_manifest, badging, direct=True)
+            with self.assertRaises(ValueError):
+                verify(apk, records, direct_manifest, badging)
             for package in ("com.blackoutkit.vpn", "com.blackoutkit.vpn.openvpntest",
                             "com.blackoutkit.vpn.mihomotest"):
                 with self.assertRaises(ValueError):

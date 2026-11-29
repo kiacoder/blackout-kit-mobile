@@ -240,7 +240,8 @@ object EngineRunner {
                         else -> json
                     }
                 val directory = if (direct) directConfigDir(context) else configDir(context)
-                val config = configOwner.stage(directory, runtime)
+                val encoded = if (spec == EngineCommands.MIHOMO) MihomoJsonEncoding.forNative(runtime) else runtime
+                val config = configOwner.stage(directory, encoded)
                 LaunchFiles(spec, engine, bridge, config, auth)
             }
         }
@@ -570,7 +571,7 @@ object EngineRunner {
         val doc = JSONObject(secureMihomoConfig(json, DEFAULT_SOCKS_PORT, MihomoLocalAuth.create()))
         doc.put("socks-port", 0)
         doc.put("authentication", JSONArray())
-        doc.put("ipv6", false)
+        doc.put("ipv6", true)
         doc.optJSONObject("dns")?.put("fake-ip-range", "198.18.0.1/16")
         doc.put(
             "tun",
@@ -583,7 +584,10 @@ object EngineRunner {
                 .put("auto-redirect", false)
                 .put("auto-detect-interface", false)
                 .put("dns-hijack", JSONArray())
-                .put("inet6-address", JSONArray()),
+                .put(
+                    "inet6-address",
+                    JSONArray().put("${MihomoRoutePolicy.DIRECT_IPV6_ADDRESS}/${MihomoRoutePolicy.DIRECT_IPV6_PREFIX}"),
+                ),
         )
         return doc.toString()
     }

@@ -25,6 +25,16 @@ class MihomoRoutePolicyTest {
     }
 
     @Test
+    fun directIpv6AllowsNumericResolversOnly() {
+        assertEquals(2, MihomoRoutePolicy.dns(listOf("192.0.2.53", "2001:db8::53"), true).size)
+        for (bad in listOf("::", "::1", "fe80::1", "ff02::1", "example.test")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                MihomoRoutePolicy.dns(listOf(bad), true)
+            }
+        }
+    }
+
+    @Test
     fun rejectsMixedListsAndRecursiveEngineUid() {
         MihomoRoutePolicy.checkApps("self", listOf("fixture"), emptyList())
         MihomoRoutePolicy.checkApps("self", emptyList(), listOf("fixture"))

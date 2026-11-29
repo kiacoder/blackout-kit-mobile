@@ -220,12 +220,18 @@ internal object MihomoRoutePolicy {
     private const val MAX_DNS = 16
     private const val MAX_PACKAGE_LENGTH = 255
 
-    fun dns(values: List<String>): List<InetAddress> {
+    const val DIRECT_IPV6_ADDRESS = "fdfe:dcba:9876::1"
+    const val DIRECT_IPV6_PREFIX = 126
+
+    fun dns(
+        values: List<String>,
+        directIpv6: Boolean = false,
+    ): List<InetAddress> {
         require(values.isNotEmpty() && values.size <= MAX_DNS)
         return values.map { NativeTunnelConfig.numericAddress(it) }.distinct().also { addresses ->
             require(
                 addresses.all {
-                    it is Inet4Address &&
+                    (it is Inet4Address || (directIpv6 && it is Inet6Address)) &&
                         !it.isAnyLocalAddress &&
                         !it.isLoopbackAddress &&
                         !it.isLinkLocalAddress &&

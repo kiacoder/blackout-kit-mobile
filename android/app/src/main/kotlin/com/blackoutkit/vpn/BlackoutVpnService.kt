@@ -715,15 +715,13 @@ class BlackoutVpnService : VpnService() {
                         },
                         VPN_PREFIX_V4,
                     ).addRoute("0.0.0.0", 0)
-                    // IPv6 blackhole (kill switch for v6): route ::/0 into the TUN
-                    // WITHOUT giving the interface an IPv6 address. v6 packets
-                    // enter the tunnel, find no v6 netstack on the other side, and
-                    // are dropped — nothing bypasses the tunnel on dual-stack
-                    // networks. Apps fall back to IPv4 per Happy Eyeballs and that
-                    // traffic is proxied normally. Adding a real v6 address
-                    // instead would require the core's tun inbound to be verified
-                    // v6-capable on hardware first; leaking was not an option.
+                    // Capture IPv6 for both modes. Only the isolated direct Mihomo
+                    // candidate configures an IPv6 address and matching native stack.
                     .addRoute("::", 0)
+
+            if (request.protocol == "mihomo" && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
+                builder.addAddress(MihomoRoutePolicy.DIRECT_IPV6_ADDRESS, MihomoRoutePolicy.DIRECT_IPV6_PREFIX)
+            }
 
             // DNS leak prevention: every resolver the tunnel advertises is one
             // we control. The system resolver is never offered, so queries
@@ -755,7 +753,8 @@ class BlackoutVpnService : VpnService() {
         ): Boolean {
             val dnsServers = request.dnsServers
             if (request.protocol == "mihomo") {
-                MihomoRoutePolicy.dns(dnsServers).forEach { builder.addDnsServer(it) }
+                val resolvers = MihomoRoutePolicy.dns(dnsServers, BuildConfig.ENABLE_MIHOMO_DIRECT_TUN)
+                resolvers.forEach { builder.addDnsServer(it) }
                 return true
             }
             val acceptedDns = addDnsServers(builder, dnsServers)

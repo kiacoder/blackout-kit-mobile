@@ -7,6 +7,8 @@ import threading
 PORT = 11940
 ECHO = "192.0.2.80"
 DNS = "192.0.2.53"
+ECHO6 = "2001:db8::80"
+DNS6 = "2001:db8::53"
 
 def exact(sock, size):
     data = b""
@@ -33,16 +35,17 @@ class Client(socketserver.BaseRequestHandler):
                 return
             sock.sendall(b"\x05\x00")
             version, cmd, reserved, atyp = exact(sock, 4)
-            if (version, reserved, atyp) != (5, 0, 1):
+            if version != 5 or reserved != 0 or atyp not in (1, 4):
                 return
-            ip = socket.inet_ntoa(exact(sock, 4))
+            family = socket.AF_INET if atyp == 1 else socket.AF_INET6
+            ip = socket.inet_ntop(family, exact(sock, 4 if atyp == 1 else 16))
             port = struct.unpack("!H", exact(sock, 2))[0]
-            if cmd == 1 and (ip, port) == (ECHO, 41004):
+            if cmd == 1 and ip in (ECHO, ECHO6) and port == 41004:
                 sock.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("0.0.0.0") + b"\x00\x00")
                 payload = exact(sock, len(b"mihomo-android-fixture-echo"))
                 if payload == b"mihomo-android-fixture-echo":
                     sock.sendall(payload)
-                    print("TCP_FIXTURE_PASS", flush=True)
+                    print("TCP6_FIXTURE_PASS" if ip == ECHO6 else "TCP_FIXTURE_PASS", flush=True)
             elif cmd == 3:
                 sock.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("10.0.2.2") + struct.pack("!H", PORT))
                 while sock.recv(128):
@@ -60,21 +63,25 @@ class UDP(socketserver.UDPServer):
 class Datagram(socketserver.BaseRequestHandler):
     def handle(self):
         data, sock = self.request
-        if len(data) < 10 or data[:4] != b"\x00\x00\x00\x01":
+        if len(data) < 10 or data[:3] != b"\x00\x00\x00" or data[3] not in (1, 4):
             return
-        dest = socket.inet_ntoa(data[4:8])
-        port = struct.unpack("!H", data[8:10])[0]
-        payload = data[10:]
-        if (dest, port) == (ECHO, 41002) and payload == b"mihomo-android-fixture-echo":
+        end = 8 if data[3] == 1 else 20
+        if len(data) < end + 2:
+            return
+        family = socket.AF_INET if data[3] == 1 else socket.AF_INET6
+        dest = socket.inet_ntop(family, data[4:end])
+        port = struct.unpack("!H", data[end:end+2])[0]
+        payload = data[end+2:]
+        if dest in (ECHO, ECHO6) and port == 41002 and payload == b"mihomo-android-fixture-echo":
             response = payload
-            print("UDP_FIXTURE_PASS", flush=True)
-        elif (dest, port) == (DNS, 53) and payload[12:] == b"\x07fixture\x04test\x00\x00\x01\x00\x01":
+            print("UDP6_FIXTURE_PASS" if dest == ECHO6 else "UDP_FIXTURE_PASS", flush=True)
+        elif dest in (DNS, DNS6) and port == 53 and payload[12:] == b"\x07fixture\x04test\x00\x00\x01\x00\x01":
             response = payload[:2] + struct.pack("!HHHHH", 0x8180, 1, 1, 0, 0) + payload[12:]
             response += b"\xc0\x0c" + struct.pack("!HHIH", 1, 1, 0, 4) + socket.inet_aton(ECHO)
-            print("DNS_FIXTURE_PASS", flush=True)
+            print("DNS6_FIXTURE_PASS" if dest == DNS6 else "DNS_FIXTURE_PASS", flush=True)
         else:
             return
-        sock.sendto(data[:10] + response, self.client_address)
+        sock.sendto(data[:end+2] + response, self.client_address)
 
 if __name__ == "__main__":
     with TCP(("0.0.0.0", PORT), Client) as tcp, UDP(("0.0.0.0", PORT), Datagram) as udp:

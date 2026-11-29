@@ -125,7 +125,9 @@ try {
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $logs = & docker logs $name
     $logs
-    foreach ($marker in @('TCP_FIXTURE_PASS','UDP_FIXTURE_PASS','DNS_FIXTURE_PASS')) {
+    $markers = @('TCP_FIXTURE_PASS','UDP_FIXTURE_PASS','DNS_FIXTURE_PASS')
+    if ($DirectTun) { $markers += @('TCP6_FIXTURE_PASS','UDP6_FIXTURE_PASS','DNS6_FIXTURE_PASS') }
+    foreach ($marker in $markers) {
         if ($logs -notcontains $marker) { throw "Upstream did not observe $marker" }
     }
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }

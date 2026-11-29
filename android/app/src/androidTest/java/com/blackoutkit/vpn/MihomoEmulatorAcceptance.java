@@ -105,7 +105,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         start.putStringArrayListExtra(BlackoutVpnService.EXTRA_ALLOWED_APPS,
                 new ArrayList<>(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN ? Arrays.asList(PROBE_PACKAGE, ENGINE_PACKAGE) : Arrays.asList(PROBE_PACKAGE)));
         start.putStringArrayListExtra(BlackoutVpnService.EXTRA_DNS_SERVERS,
-                new ArrayList<>(Arrays.asList("192.0.2.53")));
+                new ArrayList<>(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN
+                        ? Arrays.asList("192.0.2.53", "2001:db8::53") : Arrays.asList("192.0.2.53")));
         try {
             context.startForegroundService(start);
             long deadline = SystemClock.elapsedRealtime() + 40000;
@@ -114,7 +115,19 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 SystemClock.sleep(100);
             }
             phase = "engine-ready";
-            require(BlackoutVpnService.Companion.isRunning());
+            if (!BlackoutVpnService.Companion.isRunning()) {
+                String detail = BlackoutVpnService.Companion.getLastError();
+                if (detail != null) {
+                    if (detail.contains("validation timed out")) phase += "-validation-timeout";
+                    else if (detail.contains("rejected the configuration")) phase += "-config-rejected";
+                    else if (detail.contains("Inherited TUN startup")) phase += "-native-readiness";
+                    else if (detail.contains("cleanup")) phase += "-cleanup";
+                    else if (detail.contains("I/O")) phase += "-io";
+                    else if (detail.contains("denied")) phase += "-denied";
+                    else phase += "-other";
+                }
+                throw new AssertionError("Engine did not confirm readiness");
+            }
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
                 require(!stale.exists() && !staleMarker.exists());
             }
@@ -133,6 +146,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 phase = "own-uid-payloads";
                 int before = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
                 payloads();
+                ipv6Payloads();
                 int after = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
                 require(after > before);
                 android.util.Log.i("MihomoAcceptance", "OWN_UID_PROTECTED_PAYLOAD_PASS count=" + after);
@@ -158,6 +172,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                             BlackoutVpnService.Companion.getConnectedAtMs() > priorConnected) {
                         require(vpnHandle(context) == priorHandle);
                         payloads();
+                        ipv6Payloads();
                         sentinel(context, false);
                         require(vpnHandle(context) == priorHandle);
                         require(recovered.createNewFile());
@@ -225,12 +240,13 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
             LinkProperties lp = network == null ? null : cm.getLinkProperties(network);
             routed = caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                && lp != null && lp.getDnsServers().size() == 1
+                && lp != null && lp.getDnsServers().size() == (directProbe ? 2 : 1)
                 && lp.getDnsServers().contains(InetAddress.getByName("192.0.2.53"))
                 && lp.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
                     && r.getDestination().getAddress().getAddress().length == 4);
             if (routed && directProbe) {
-                routed = lp.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
+                routed = lp.getDnsServers().contains(InetAddress.getByName("2001:db8::53"))
+                        && lp.getRoutes().stream().anyMatch(r -> r.isDefaultRoute()
                         && r.getDestination().getAddress().getAddress().length == 16);
             }
             if (routed) break;
@@ -272,12 +288,22 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             }
         }
         payloads();
+        if (directProbe) ipv6Payloads();
+    }
+
+    private static void ipv6Payloads() throws Exception {
+        payloads("2001:db8::80", "2001:db8::53");
+        android.util.Log.i("MihomoAcceptance", "MIHOMO_IPV6_PAYLOAD_PASS");
     }
 
     private static void payloads() throws Exception {
+        payloads("192.0.2.80", "192.0.2.53");
+    }
+
+    private static void payloads(String target, String resolver) throws Exception {
         byte[] payload = "mihomo-android-fixture-echo".getBytes(StandardCharsets.US_ASCII);
         try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress("192.0.2.80", 41004), 5000);
+            socket.connect(new InetSocketAddress(target, 41004), 5000);
             socket.setSoTimeout(5000);
             socket.getOutputStream().write(payload);
             byte[] returned = new byte[payload.length];
@@ -285,7 +311,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             require(Arrays.equals(payload, returned));
         }
         try (DatagramSocket socket = new DatagramSocket()) {
-            socket.connect(InetAddress.getByName("192.0.2.80"), 41002);
+            socket.connect(InetAddress.getByName(target), 41002);
             socket.setSoTimeout(5000);
             socket.send(new DatagramPacket(payload, payload.length));
             DatagramPacket reply = new DatagramPacket(new byte[128], 128);
@@ -296,7 +322,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         byte[] query = new byte[] {0x12,0x34,1,0,0,1,0,0,0,0,0,0,7,
             'f','i','x','t','u','r','e',4,'t','e','s','t',0,0,1,0,1};
         try (DatagramSocket socket = new DatagramSocket()) {
-            socket.connect(InetAddress.getByName("192.0.2.53"), 53);
+            socket.connect(InetAddress.getByName(resolver), 53);
             socket.setSoTimeout(5000);
             socket.send(new DatagramPacket(query, query.length));
             DatagramPacket reply = new DatagramPacket(new byte[128], 128);

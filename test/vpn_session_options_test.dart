@@ -101,6 +101,16 @@ void main() {
       expect(options.validationError, contains('IPv6'));
     });
 
+    test('direct Mihomo accepts only usable unscoped IPv6 resolvers', () {
+      const valid = VpnSessionOptions(dnsServers: ['2001:db8::53', '1.1.1.1']);
+      expect(valid.validationErrorFor(allowIpv6Dns: true), isNull);
+      expect(valid.validationError, isNotNull);
+      for (final bad in ['::', '::1', 'fe80::1', 'ff02::1', '2001:db8::53%eth0']) {
+        expect(VpnSessionOptions(dnsServers: [bad])
+            .validationErrorFor(allowIpv6Dns: true), isNotNull);
+      }
+    });
+
     test('rejects a hostname, because addDnsServer only takes IPs', () {
       const options = VpnSessionOptions(dnsServers: ['dns.google']);
       expect(options.validationError, contains('not an IP address'));

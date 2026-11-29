@@ -9,6 +9,7 @@ internal class EngineCatalogue(
     nativeEnabled: Boolean,
     mihomoEnabled: Boolean,
     openVpnEnabled: Boolean = false,
+    private val mihomoDirectEnabled: Boolean = false,
 ) {
     private fun bundled(name: String) = directory?.let { File(it, name).isFile } == true
 
@@ -59,6 +60,7 @@ internal class EngineCatalogue(
             "restartRequiredProtocols" to restartRequired(),
             "capabilitySource" to "packaged",
             "mihomoAvailable" to mihomoAvailable,
+            "mihomoDirectIpv6Available" to (mihomoAvailable && mihomoDirectEnabled),
             "openVpnAvailable" to openVpnAvailable,
             "xrayAvailable" to xrayAvailable,
             "xrayVersion" to null,

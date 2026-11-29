@@ -20,6 +20,8 @@
 /// to flip afterwards.
 library;
 
+import 'dart:io';
+
 /// Immutable set of builder-time decisions for one VPN session.
 class VpnSessionOptions {
   /// Apps that go **through** the tunnel. Non-empty means whitelist mode:
@@ -70,7 +72,9 @@ class VpnSessionOptions {
       allowedApps.isNotEmpty ? allowedApps : disallowedApps;
 
   /// Human-readable problem with this configuration, or null when it is sane.
-  String? get validationError {
+  String? get validationError => validationErrorFor();
+
+  String? validationErrorFor({bool allowIpv6Dns = false}) {
     if (allowedApps.length > maxAppsPerList) {
       return 'Too many apps in the tunnel list '
           '(${allowedApps.length} > $maxAppsPerList). Android will refuse to '
@@ -88,11 +92,11 @@ class VpnSessionOptions {
         return '"$server" is not an IP address. Android only accepts literal '
             'IPs for addDnsServer().';
       }
-      if (!isTunnelDns(server)) {
-        return '"$server" is an IPv6 resolver, but this tunnel has no IPv6 '
-            'address: IPv6 is routed into the interface and black-holed on '
-            'purpose, so a v6 resolver can never answer. Pick an IPv4 '
-            'resolver.';
+      if (!isTunnelDns(server) && !(allowIpv6Dns && isUsableIpv6Dns(server))) {
+        return allowIpv6Dns
+            ? '"$server" is not a usable unscoped unicast IPv6 resolver.'
+            : '"$server" is an IPv6 resolver, but IPv6 is black-holed on '
+                'this engine. Pick an IPv4 resolver or direct Mihomo.';
       }
     }
     return null;
@@ -107,6 +111,16 @@ class VpnSessionOptions {
   /// black-holed — no error, no internet.
   static bool isTunnelDns(String value) =>
       isIpLiteral(value) && !value.trim().contains(':');
+
+  /// Native direct-TUN policy: reject scoped, local and multicast addresses.
+  static bool isUsableIpv6Dns(String value) {
+    if (value.contains('%') || !_isIpv6Literal(value)) return false;
+    final ip = InternetAddress.tryParse(value);
+    if (ip == null || ip.type != InternetAddressType.IPv6) return false;
+    final bytes = ip.rawAddress;
+    return !ip.isLoopback && !ip.isLinkLocal && !ip.isMulticast &&
+        bytes.any((byte) => byte != 0);
+  }
 
   /// Test hook for the DNS-address validator.
   static bool looksLikeIpForTest(String value) => isIpLiteral(value);

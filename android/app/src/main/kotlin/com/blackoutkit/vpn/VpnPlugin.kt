@@ -672,6 +672,7 @@ class VpnPlugin :
                 BuildConfig.ENABLE_EXPERIMENTAL_NATIVE_TUNNELS,
                 BuildConfig.ENABLE_EXPERIMENTAL_MIHOMO,
                 BuildConfig.ENABLE_EXPERIMENTAL_OPENVPN,
+                BuildConfig.ENABLE_MIHOMO_DIRECT_TUN,
             ).report()
     }
 

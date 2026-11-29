@@ -221,7 +221,10 @@ class VPNService {
       final session =
           options ?? VpnSessionOptions(dnsServers: dnsServersForConfig(config));
 
-      final configProblem = session.validationError;
+      final allowIpv6Dns = config is MihomoConfig &&
+          Platform.isAndroid &&
+          (await getEngineInfo()).mihomoDirectIpv6Available;
+      final configProblem = session.validationErrorFor(allowIpv6Dns: allowIpv6Dns);
       if (configProblem != null) {
         _status = VPNStatus.error;
         _lastError = configProblem;
@@ -697,6 +700,7 @@ class EngineAvailability {
   final bool singboxAvailable;
   final String? singboxVersion;
   final bool mihomoAvailable;
+  final bool mihomoDirectIpv6Available;
   final bool openVpnAvailable;
   final bool nativeWireguardAvailable;
   final bool nativeAmneziawgAvailable;
@@ -723,6 +727,7 @@ class EngineAvailability {
     required this.singboxAvailable,
     this.singboxVersion,
     this.mihomoAvailable = false,
+    this.mihomoDirectIpv6Available = false,
     this.openVpnAvailable = false,
     this.nativeWireguardAvailable = false,
     this.nativeAmneziawgAvailable = false,
@@ -742,6 +747,7 @@ class EngineAvailability {
         xrayProtocols = const [],
         singboxAvailable = false,
         mihomoAvailable = false,
+        mihomoDirectIpv6Available = false,
         openVpnAvailable = false,
         nativeWireguardAvailable = false,
         nativeAmneziawgAvailable = false,
@@ -765,6 +771,8 @@ class EngineAvailability {
       singboxAvailable: map['singboxAvailable'] == true,
       singboxVersion: map['singboxVersion'] as String?,
       mihomoAvailable: map['mihomoAvailable'] == true,
+      mihomoDirectIpv6Available: map['mihomoAvailable'] == true &&
+          map['mihomoDirectIpv6Available'] == true,
       openVpnAvailable: map['openVpnAvailable'] == true,
       nativeWireguardAvailable: map['nativeWireguardAvailable'] == true,
       nativeAmneziawgAvailable: map['nativeAmneziawgAvailable'] == true,

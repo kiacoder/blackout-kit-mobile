@@ -1174,7 +1174,10 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
       // options were built with a hardcoded 1.1.1.1 and the profile's
       // resolver never reached the tunnel.
       final options = buildSessionOptions(config);
-      final optionProblem = options.validationError;
+      final optionProblem = options.validationErrorFor(
+        allowIpv6Dns: config is MihomoConfig &&
+            _enginePolicy.mihomoDirectIpv6Available,
+      );
       if (optionProblem != null) {
         state.value = ConnectionState.error;
         statusMessage.value = optionProblem;

@@ -140,6 +140,15 @@ void main() {
       expect(settings.dnsProviderKey.value, 'cloudflare');
     });
 
+    test('stores usable IPv6 only for a capable build', () async {
+      await service.setCustomDnsServer('2001:db8::53', allowIpv6Dns: true);
+      expect(service.lastError.value, isNull);
+      expect(settings.customDnsServer.value, '2001:db8::53');
+      await service.setCustomDnsServer('fe80::1', allowIpv6Dns: true);
+      expect(service.lastError.value, isNotNull);
+      expect(settings.customDnsServer.value, '2001:db8::53');
+    });
+
     test('accepts a usable IPv4 address and clears the error', () async {
       await service.setCustomDnsServer(' 9.9.9.9 ');
       expect(service.lastError.value, isNull);

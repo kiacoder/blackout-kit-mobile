@@ -63,6 +63,21 @@ class EngineCatalogueTest {
     }
 
     @Test
+    fun directIpv6RequiresMihomoFlagAndExecutableLibraries() {
+        val missing = EngineCatalogue(folder.root, null, false, true, false, true).report()
+        assertEquals(false, missing["mihomoDirectIpv6Available"])
+        for (name in listOf("libmihomo.so", "libtun2socks.so", "libfdlauncher.so")) {
+            folder.newFile(name).setExecutable(true)
+        }
+        val legacy = EngineCatalogue(folder.root, null, false, true).report()
+        val direct = EngineCatalogue(folder.root, null, false, true, false, true).report()
+        assertEquals(false, legacy["mihomoDirectIpv6Available"])
+        assertEquals(direct["mihomoAvailable"], direct["mihomoDirectIpv6Available"])
+        val disabled = EngineCatalogue(folder.root, null, false, false, false, true).report()
+        assertEquals(false, disabled["mihomoDirectIpv6Available"])
+    }
+
+    @Test
     fun openVpnRequiresBothFlagAndLibrary() {
         assertEquals(false, EngineCatalogue(folder.root, null, false, false, true).report()["openVpnAvailable"])
         folder.newFile("libopenvpn-candidate.so")

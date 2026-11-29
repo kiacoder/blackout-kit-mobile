@@ -12,6 +12,9 @@ class EngineCapabilityPolicy {
   final Logger _log;
   final _engineAvailability = Rx<EngineAvailability?>(null);
 
+  bool get mihomoDirectIpv6Available =>
+      _engineAvailability.value?.mihomoDirectIpv6Available == true;
+
   /// Drops configs whose protocol no bundled engine can serve.
   ///
   /// Fails open: if the capability probe errors, every config is returned and

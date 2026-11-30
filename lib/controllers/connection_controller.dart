@@ -186,6 +186,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// Foreground-only liveness watchdog (see [_startLivenessWatchdog]).
   Timer? _livenessTimer;
   bool _livenessInFlight = false;
+  bool _foreground = true;
+  int _lifecycleEpoch = 0;
   bool _closed = false;
   bool _scanInFlight = false;
 
@@ -228,6 +230,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     // state must be reconciled with the native truth, or the UI shows
     // "not connected" under a live VPN notification icon.
     WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     // React to the native service's status pushes. Without this the UI kept
     // claiming "Connected" (with a ticking uptime) after the engine died, the
     // user revoked the VPN in system settings, or another VPN app took over.
@@ -423,17 +427,23 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   ///
   /// Foreground-only by design: a background Dart timer would be killed with
   /// the process anyway, and pretending otherwise would be a lie.
-  void _startLivenessWatchdog() {
+  int get _livenessIntervalMinutes {
+    return Get.isRegistered<SettingsController>()
+        ? Get.find<SettingsController>().autoTestIntervalMinutes.value
+        : 0;
+  }
+
+  void _stopLivenessWatchdog() {
     _livenessTimer?.cancel();
-    int minutes;
-    try {
-      minutes = Get.find<SettingsController>().autoTestIntervalMinutes.value;
-    } catch (_) {
-      return;
-    }
-    if (minutes <= 0) return;
+    _livenessTimer = null;
+  }
+
+  void _startLivenessWatchdog() {
+    _stopLivenessWatchdog();
+    final minutes = _livenessIntervalMinutes;
+    if (_closed || !_foreground || minutes <= 0) return;
     _livenessTimer = Timer.periodic(Duration(minutes: minutes), (_) {
-      _verifyTunnelAlive();
+      if (_livenessIntervalMinutes > 0) _verifyTunnelAlive();
     });
   }
 
@@ -443,7 +453,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     _sessionEpoch++;
     WidgetsBinding.instance.removeObserver(this);
     vpnService.onStatusChanged = null;
-    _livenessTimer?.cancel();
+    _stopLivenessWatchdog();
     _stopUptimeCounter();
     debugService.logInfo('ConnectionController closing');
     super.onClose();
@@ -451,23 +461,38 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Coming back to the foreground is exactly when a desync becomes visible.
-    if (state == AppLifecycleState.resumed) {
-      reconcileWithNativeService().then((_) {
-        _startLivenessWatchdog();
-        // A tunnel that is up but dead is the classic "left it running for
-        // half an hour" failure; check it as soon as the user looks at it.
-        _verifyTunnelAlive();
-      });
+    if (_closed) return;
+    final epoch = ++_lifecycleEpoch;
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _stopLivenessWatchdog();
+      // Preserve the start time and displayed value; resume calculates the
+      // elapsed time again without waking Dart once per second in background.
+      _uptimeTimer?.cancel();
+      _uptimeTimer = null;
+      return;
     }
+    // Reconcile native state before restoring any periodic work.
+    reconcileWithNativeService().then((_) {
+      if (_closed || !_foreground || epoch != _lifecycleEpoch) return;
+      if (isConnected) _startUptimeCounter();
+      _startLivenessWatchdog();
+      if (_livenessIntervalMinutes > 0) _verifyTunnelAlive();
+    });
   }
+
+  @visibleForTesting
+  bool get debugUptimeTimerActive => _uptimeTimer?.isActive == true;
+
+  @visibleForTesting
+  bool get debugLivenessTimerActive => _livenessTimer?.isActive == true;
 
   /// Asks the live tunnel to load a check host and reports failure honestly.
   @visibleForTesting
   Future<void> debugVerifyTunnelAliveForTest() => _verifyTunnelAlive();
 
   Future<void> _verifyTunnelAlive() async {
-    if (_closed || _operationInFlight || _livenessInFlight ||
+    if (_closed || !_foreground || _operationInFlight || _livenessInFlight ||
         !isConnected || isDnsOnly.value || Platform.isIOS) return;
     final verify = siteCheckService;
     if (verify == null || !verify.enabled) return;
@@ -1645,12 +1670,16 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   void _startUptimeCounter() {
     _uptimeTimer?.cancel();
-    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _uptimeTimer = null;
+    if (_closed || !_foreground || _connectionStartTime == null) return;
+    void update() {
       final start = _connectionStartTime;
       if (start == null) return;
       connectionUptime.value =
           DateTime.now().difference(start).inMilliseconds / 1000.0;
-    });
+    }
+    update();
+    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) => update());
   }
 
   void _stopUptimeCounter() {

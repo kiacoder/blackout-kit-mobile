@@ -17,6 +17,7 @@ import 'package:blackout_kit_mobile/services/split_tunneling_service.dart';
 import 'package:blackout_kit_mobile/services/tester_service.dart';
 import 'package:blackout_kit_mobile/services/vpn_service.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart';
 
 class _DnsOnlyVpn extends VPNService {
   int connectedIpCalls = 0;
@@ -142,6 +143,36 @@ void main() {
     vpn.fail = false;
     expect(await controller.connectDnsOnly(), isTrue);
     expect(vpn.starts, 2);
+  });
+
+  test('uptime pauses when hidden and resumes without resetting elapsed time', () async {
+    final controller = _controller(_DnsOnlyVpn());
+    addTearDown(controller.onClose);
+    await controller.reconcileWithNativeService();
+    expect(controller.debugUptimeTimerActive, isTrue);
+    controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+    expect(controller.debugUptimeTimerActive, isFalse);
+    final elapsed = controller.connectionUptime.value;
+    controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.debugUptimeTimerActive, isTrue);
+    expect(controller.connectionUptime.value, greaterThanOrEqualTo(elapsed));
+    expect(controller.isConnected, isTrue);
+    expect(controller.isDnsOnly.value, isTrue);
+  });
+
+  test('connection adoption while hidden cannot restart uptime timer', () async {
+    final controller = _controller(_DnsOnlyVpn());
+    addTearDown(controller.onClose);
+    controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+    await controller.reconcileWithNativeService();
+    expect(controller.isConnected, isTrue);
+    expect(controller.debugUptimeTimerActive, isFalse);
+    controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+    controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+    await Future<void>.delayed(Duration.zero);
+    expect(controller.debugUptimeTimerActive, isFalse);
+    expect(controller.debugLivenessTimerActive, isFalse);
   });
 
   test('a DNS-only session is adopted as DNS-only, with no exit lookup',

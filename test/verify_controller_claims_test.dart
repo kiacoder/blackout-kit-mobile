@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 
@@ -568,6 +569,34 @@ Endpoint = 127.0.0.1:9
       expect(await controller.connectFastest([vless('dead.example.com', 'Dead')]), isFalse);
       expect(vpn.disconnectCalls, 1);
       expect(controller.isConnected, isFalse);
+    });
+
+    test('background and disabled interval suppress automatic liveness probes', () async {
+      final vpn = _RecordingVpnService();
+      final settings = Get.find<SettingsController>();
+      settings.siteCheckEnabled.value = true;
+      settings.autoTestIntervalMinutes.value = 0;
+      final checker = _DelayedSiteCheck(vpn, settings);
+      final controller = _controller(vpn, siteCheckService: checker);
+      addTearDown(controller.onClose);
+      controller.debugSetConnectedForTest(vless('active.example.com', 'Active'));
+      controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await controller.debugVerifyTunnelAliveForTest();
+      expect(checker.started.isCompleted, isFalse);
+      controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.debugLivenessTimerActive, isFalse);
+      expect(checker.started.isCompleted, isFalse);
+      settings.autoTestIntervalMinutes.value = 1;
+      controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await checker.started.future;
+      expect(controller.debugLivenessTimerActive, isTrue);
+      controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(controller.debugLivenessTimerActive, isFalse);
+      checker.pending.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isConnected, isTrue);
+      expect(vpn.disconnectCalls, 0);
     });
 
     test('late failed liveness probe cannot disconnect a replacement tunnel', () async {

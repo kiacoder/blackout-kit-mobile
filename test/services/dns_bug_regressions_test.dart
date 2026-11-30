@@ -116,6 +116,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);
@@ -223,6 +224,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);
@@ -278,6 +280,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);

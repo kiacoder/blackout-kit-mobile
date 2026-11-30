@@ -220,6 +220,79 @@ class SubprocessLifecycleTest {
     }
 
     @Test
+    fun cleanupContinuesAfterSiblingTerminateFails() {
+        val healthy = FakeProcess(alive = true)
+        val broken = FakeProcess(alive = true, failTerminate = true)
+        val lifecycle =
+            SubprocessLifecycle(
+                waitFor = { process, _ -> !process.isAlive },
+                forceStop = { it.destroyForcibly() },
+            )
+        val result = runCatching { lifecycle.stop(listOf(healthy, broken), graceMs = 1) }
+        assertEquals(true, result.isFailure)
+        assertEquals(false, healthy.isAlive)
+        assertEquals(false, broken.isAlive)
+        assertEquals(true, broken.forced)
+    }
+
+    @Test
+    fun cleanupContinuesAfterSiblingForceStopFails() {
+        val healthy = FakeProcess(alive = true, ignoreTerminate = true)
+        val broken = FakeProcess(alive = true, ignoreTerminate = true)
+        val lifecycle =
+            SubprocessLifecycle(
+                waitFor = { process, _ -> !process.isAlive },
+                forceStop = {
+                    if (it === broken) throw SecurityException("synthetic")
+                    it.destroyForcibly()
+                },
+            )
+        val result = runCatching { lifecycle.stop(listOf(healthy, broken), graceMs = 1) }
+        assertEquals(true, result.isFailure)
+        assertEquals(true, broken.isAlive)
+        assertEquals(false, healthy.isAlive)
+        assertEquals(true, healthy.forced)
+    }
+
+    @Test
+    fun failedWaitStillEscalatesAndCleansSiblings() {
+        val healthy = FakeProcess(alive = true, ignoreTerminate = true)
+        val broken = FakeProcess(alive = true, ignoreTerminate = true)
+        val lifecycle =
+            SubprocessLifecycle(
+                waitFor = { process, _ ->
+                    if (process === broken && process.isAlive) throw SecurityException("synthetic wait")
+                    !process.isAlive
+                },
+                forceStop = { it.destroyForcibly() },
+            )
+        val result = runCatching { lifecycle.stop(listOf(healthy, broken), graceMs = 1) }
+        assertEquals("synthetic wait", result.exceptionOrNull()?.message)
+        assertEquals(false, broken.isAlive)
+        assertEquals(false, healthy.isAlive)
+        assertEquals(true, broken.forced)
+        assertEquals(true, healthy.forced)
+    }
+
+    @Test
+    fun forceStopFailureStillAttemptsExitConfirmation() {
+        val child = FakeProcess(alive = true, ignoreTerminate = true)
+        var waits = 0
+        val lifecycle =
+            SubprocessLifecycle(
+                waitFor = { _, _ ->
+                    waits++
+                    false
+                },
+                forceStop = { throw SecurityException("synthetic force") },
+            )
+        val result = runCatching { lifecycle.stop(listOf(child), graceMs = 1) }
+        assertEquals("synthetic force", result.exceptionOrNull()?.message)
+        assertEquals(2, waits)
+        assertEquals(true, child.isAlive)
+    }
+
+    @Test
     fun compatibleWaitRecognizesExitedAndRunningProcesses() {
         val child = FakeProcess(alive = true, code = 7)
         assertEquals(true, ProcessCompat.isAlive(child))
@@ -266,6 +339,7 @@ class SubprocessLifecycleTest {
         var alive: Boolean,
         private val code: Int = 0,
         private val ignoreTerminate: Boolean = false,
+        private val failTerminate: Boolean = false,
         private val input: InputStream = ByteArrayInputStream(byteArrayOf()),
     ) : Process() {
         override fun getOutputStream(): OutputStream = ByteArrayOutputStream()
@@ -292,6 +366,7 @@ class SubprocessLifecycleTest {
         var forced = false
 
         override fun destroy() {
+            if (failTerminate) throw SecurityException("synthetic")
             if (!ignoreTerminate) alive = false
         }
 

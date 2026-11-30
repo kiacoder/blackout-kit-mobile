@@ -442,11 +442,9 @@ object EngineRunner {
                         }
                         // tun2socks was started through the native launcher, so it
                         // is not a Process the lifecycle helper can see.
-                        if (nativeLoaded &&
-                            token > 0 &&
-                            nativePollChild(token) != -1
-                        ) {
-                            val reason = "Native TUN child exited unexpectedly (code ${nativePollChild(token)})."
+                        val nativeStatus = if (nativeLoaded && token > 0) nativePollChild(token) else -1
+                        if (nativeStatus != -1) {
+                            val reason = "Native TUN child exited unexpectedly (code $nativeStatus)."
                             if (!cancelled.get()) listener?.invoke(reason)
                             return@Thread
                         }

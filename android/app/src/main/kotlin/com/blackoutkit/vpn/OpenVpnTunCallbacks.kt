@@ -219,6 +219,8 @@ internal object MihomoRoutePolicy {
     private const val MAX_APPS = 100
     private const val MAX_DNS = 16
     private const val MAX_PACKAGE_LENGTH = 255
+    private const val OCTET_MASK = 0xff
+    private const val MAX_UNICAST_FIRST_OCTET = 223
 
     const val DIRECT_IPV6_ADDRESS = "fdfe:dcba:9876::1"
     const val DIRECT_IPV6_PREFIX = 126
@@ -228,17 +230,27 @@ internal object MihomoRoutePolicy {
         directIpv6: Boolean = false,
     ): List<InetAddress> {
         require(values.isNotEmpty() && values.size <= MAX_DNS)
-        return values.map { NativeTunnelConfig.numericAddress(it) }.distinct().also { addresses ->
-            require(
-                addresses.all {
-                    (it is Inet4Address || (directIpv6 && it is Inet6Address)) &&
-                        !it.isAnyLocalAddress &&
-                        !it.isLoopbackAddress &&
-                        !it.isLinkLocalAddress &&
-                        !it.isMulticastAddress
-                },
-            )
-        }
+        return values
+            .map { text ->
+                val address = NativeTunnelConfig.numericAddress(text)
+                require(
+                    when (address) {
+                        is Inet4Address ->
+                            ':' !in text &&
+                                address.hostAddress == text &&
+                                (address.address[0].toInt() and OCTET_MASK) in 1..MAX_UNICAST_FIRST_OCTET
+                        is Inet6Address -> directIpv6 && ':' in text
+                        else -> false
+                    },
+                )
+                require(
+                    !address.isAnyLocalAddress &&
+                        !address.isLoopbackAddress &&
+                        !address.isLinkLocalAddress &&
+                        !address.isMulticastAddress,
+                )
+                address
+            }.distinct()
     }
 
     fun checkApps(

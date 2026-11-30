@@ -152,11 +152,12 @@ class VPNService {
   /// [servers] must be IPv4 literals; `VpnSessionOptions.validationError`
   /// enforces the same rule for the tunnel path.
   Future<bool> connectDnsOnly(List<String> servers) async {
-    final usable = servers.where(VpnSessionOptions.isTunnelDns).toList();
-    if (usable.isEmpty) {
+    final usable = List<String>.of(servers);
+    final problem = VpnSessionOptions(dnsServers: usable).validationError;
+    if (problem != null) {
       _status = VPNStatus.error;
-      _lastError = 'Pick a resolver first (Settings, DNS).';
-      _log.e('Refusing DNS-only connect: no usable resolver');
+      _lastError = problem;
+      _log.e('Refusing DNS-only connect: invalid resolver inventory');
       return false;
     }
 

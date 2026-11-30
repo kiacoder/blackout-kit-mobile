@@ -1564,15 +1564,34 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// interface with no routes and no engine: traffic stays direct, name
   /// lookups move.
   Future<bool> connectDnsOnly() async {
+    if (_operationInFlight || isConnected || nativeTunnelHeld.value ||
+        nativeCleanupPending.value || nativeRecovering.value) {
+      _log.w('DNS-only connect refused: another session or operation is active');
+      return false;
+    }
+    _operationInFlight = true;
+    try {
+      return await _connectDnsOnlyImpl();
+    } catch (_) {
+      state.value = ConnectionState.error;
+      isDnsOnly.value = false;
+      statusMessage.value = LocalizationService.t('dns_only_needs_resolver');
+      _log.e('DNS-only connection failed');
+      return false;
+    } finally {
+      _operationInFlight = false;
+    }
+  }
+
+  Future<bool> _connectDnsOnlyImpl() async {
     // selectedResolvers, not resolvers: the latter answers 1.1.1.1 while the
     // leak-prevention toggle is off, which is exactly the case DNS-only mode
     // exists for.
-    final resolvers = dnsLeakPreventionService.selectedResolvers
-        .where(VpnSessionOptions.isTunnelDns)
-        .toList();
-    if (resolvers.isEmpty) {
+    final resolvers = List<String>.of(dnsLeakPreventionService.selectedResolvers);
+    final problem = VpnSessionOptions(dnsServers: resolvers).validationError;
+    if (problem != null) {
       state.value = ConnectionState.error;
-      statusMessage.value = LocalizationService.t('dns_only_needs_resolver');
+      statusMessage.value = problem;
       return false;
     }
 

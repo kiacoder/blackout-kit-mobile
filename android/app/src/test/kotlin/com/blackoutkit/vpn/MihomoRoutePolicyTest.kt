@@ -35,6 +35,18 @@ class MihomoRoutePolicyTest {
     }
 
     @Test
+    fun refusesMappedAndAmbiguousResolverSpellings() {
+        for (bad in listOf("::ffff:c000:235", "001.2.3.4", "0.1.2.3", "240.0.0.1", "255.255.255.255")) {
+            for (direct in listOf(false, true)) {
+                assertThrows(IllegalArgumentException::class.java) {
+                    MihomoRoutePolicy.dns(listOf(bad), direct)
+                }
+            }
+        }
+        assertEquals(2, MihomoRoutePolicy.dns(listOf("10.0.0.53", "192.168.1.1")).size)
+    }
+
+    @Test
     fun rejectsMixedListsAndRecursiveEngineUid() {
         MihomoRoutePolicy.checkApps("self", listOf("fixture"), emptyList())
         MihomoRoutePolicy.checkApps("self", emptyList(), listOf("fixture"))

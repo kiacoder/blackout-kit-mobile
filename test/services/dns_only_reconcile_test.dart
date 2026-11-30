@@ -7,6 +7,8 @@
 /// UI showed a connected state it could not describe.
 library;
 
+import 'dart:async';
+
 import 'package:blackout_kit_mobile/controllers/connection_controller.dart';
 import 'package:blackout_kit_mobile/services/debug_service.dart';
 import 'package:blackout_kit_mobile/services/dns_leak_prevention_service.dart';
@@ -52,17 +54,95 @@ class _NormalVpn extends VPNService {
   }
 }
 
-ConnectionController _controller(VPNService vpn) => ConnectionController(
+class _ControlledVpn extends VPNService {
+  final consent = Completer<bool>();
+  int prepares = 0;
+  int starts = 0;
+  int stops = 0;
+  bool fail = false;
+
+  @override
+  Future<bool> prepare() {
+    prepares++;
+    return consent.future;
+  }
+
+  @override
+  Future<bool> connectDnsOnly(List<String> servers) async {
+    starts++;
+    if (fail) throw StateError('synthetic failure');
+    return true;
+  }
+
+  @override
+  Future<bool> disconnect() async {
+    stops++;
+    return true;
+  }
+}
+
+class _ResolverSelection extends DNSLeakPreventionService {
+  final List<String> selection;
+  _ResolverSelection(this.selection);
+
+  @override
+  List<String> get selectedResolvers => selection;
+}
+
+ConnectionController _controller(VPNService vpn, {DNSLeakPreventionService? dns}) => ConnectionController(
       vpnService: vpn,
       testerService: TesterService(),
       killSwitchService: KillSwitchService(),
-      dnsLeakPreventionService: DNSLeakPreventionService(),
+      dnsLeakPreventionService: dns ?? DNSLeakPreventionService(),
       splitTunnelingService: SplitTunnelingService(),
       debugService: DebugService(),
     );
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('DNS-only admission serializes consent, connect and disconnect', () async {
+    final vpn = _ControlledVpn();
+    final controller = _controller(vpn);
+    addTearDown(controller.onClose);
+    final pending = controller.connectDnsOnly();
+    expect(controller.operationInFlight, isTrue);
+    expect(await controller.connectDnsOnly(), isFalse);
+    expect(await controller.disconnect(), isFalse);
+    expect(vpn.prepares, 1);
+    expect(vpn.stops, 0);
+    vpn.consent.complete(true);
+    expect(await pending, isTrue);
+    expect(controller.operationInFlight, isFalse);
+    expect(vpn.starts, 1);
+    expect(await controller.connectDnsOnly(), isFalse);
+    expect(vpn.starts, 1);
+  });
+
+  test('mixed invalid inventory is refused before consent', () async {
+    final vpn = _ControlledVpn();
+    final controller = _controller(vpn,
+        dns: _ResolverSelection(['1.1.1.1', '::ffff:c000:235']));
+    addTearDown(controller.onClose);
+    expect(await controller.connectDnsOnly(), isFalse);
+    expect(vpn.prepares, 0);
+    expect(vpn.starts, 0);
+    expect(controller.operationInFlight, isFalse);
+    expect(controller.isDnsOnly.value, isFalse);
+  });
+
+  test('DNS-only failed connect releases operation guard for retry', () async {
+    final vpn = _ControlledVpn()..fail = true;
+    final controller = _controller(vpn);
+    addTearDown(controller.onClose);
+    vpn.consent.complete(true);
+    expect(await controller.connectDnsOnly(), isFalse);
+    expect(controller.operationInFlight, isFalse);
+    expect(controller.isDnsOnly.value, isFalse);
+    vpn.fail = false;
+    expect(await controller.connectDnsOnly(), isTrue);
+    expect(vpn.starts, 2);
+  });
 
   test('a DNS-only session is adopted as DNS-only, with no exit lookup',
       () async {

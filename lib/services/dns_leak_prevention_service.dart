@@ -97,18 +97,10 @@ class DNSLeakPreventionService extends GetxService {
 
   Future<void> setCustomDnsServer(String server, {bool allowIpv6Dns = false}) async {
     final trimmed = server.trim();
-    // One validator, not three. This used to be a local `contains(':')` check
-    // that accepted "a:b" and "http://x" as IPv6, so garbage reached the
-    // settings file and only failed later, at connect time.
-    if (!VpnSessionOptions.isIpLiteral(trimmed)) {
-      lastError.value =
-          '"$server" is not an IP address. Android only accepts literal IPs.';
-      return;
-    }
-    if (!VpnSessionOptions.isTunnelDns(trimmed) &&
-        !(allowIpv6Dns && VpnSessionOptions.isUsableIpv6Dns(trimmed))) {
-      lastError.value = '"$server" is not a usable IPv6 resolver for this build. '
-          'Use an IPv4 resolver or a valid unscoped IPv6 address on direct Mihomo.';
+    final problem = VpnSessionOptions.resolverError(trimmed,
+        allowIpv6Dns: allowIpv6Dns);
+    if (problem != null) {
+      lastError.value = problem;
       return;
     }
     _settings?.setCustomDnsServer(trimmed);

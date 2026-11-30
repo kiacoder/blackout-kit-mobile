@@ -13,6 +13,7 @@ import '../controllers/config_controller.dart';
 import '../controllers/connection_controller.dart';
 import '../controllers/settings_controller.dart';
 import '../models/dns_provider.dart';
+import '../models/vpn_session_options.dart';
 import '../services/dns_exit_advisor.dart';
 import 'guide_screen.dart';
 import '../services/localization_service.dart';
@@ -1006,18 +1007,23 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final trimmed = value.trim();
     if (trimmed.isEmpty) return false;
 
-    if (!Get.isRegistered<DNSLeakPreventionService>()) {
-      _settingsController.setCustomDnsServer(trimmed);
-      return true;
-    }
-
-    final service = Get.find<DNSLeakPreventionService>();
     final availability = Get.isRegistered<VPNService>()
         ? await Get.find<VPNService>().getEngineInfo()
         : const EngineAvailability.unknown();
-    await service.setCustomDnsServer(trimmed,
-        allowIpv6Dns: availability.mihomoDirectIpv6Available);
-    final problem = service.lastError.value;
+    if (!mounted) return false;
+    final allowIpv6Dns = availability.mihomoDirectIpv6Available;
+    var problem = VpnSessionOptions.resolverError(trimmed,
+        allowIpv6Dns: allowIpv6Dns);
+    if (problem == null) {
+      if (Get.isRegistered<DNSLeakPreventionService>()) {
+        final service = Get.find<DNSLeakPreventionService>();
+        await service.setCustomDnsServer(trimmed, allowIpv6Dns: allowIpv6Dns);
+        problem = service.lastError.value;
+      } else {
+        _settingsController.setCustomDnsServer(trimmed);
+      }
+    }
+    if (!mounted) return false;
     if (problem != null) {
       Get.snackbar(
         'Resolver not applied'.tr,

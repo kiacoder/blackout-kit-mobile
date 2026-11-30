@@ -9,13 +9,15 @@ internal object MihomoJsonEncoding {
     fun forNative(json: String): String =
         buildString(json.length) {
             var index = 0
+            var quoted = false
             while (index < json.length) {
                 val current = json[index++]
-                if (current == '\\' && index < json.length) {
+                if (quoted && current == '\\' && index < json.length) {
                     val next = json[index++]
                     if (next != '/') append(current)
                     append(next)
                 } else {
+                    if (current == '"') quoted = !quoted
                     append(current)
                 }
             }

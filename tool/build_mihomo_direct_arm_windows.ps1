@@ -62,7 +62,7 @@ try {
     } finally { Pop-Location }
     Push-Location $root
     try {
-        & python -c 'import json,sys; from pathlib import Path; from tool.stage_mihomo import inspect_candidates; print(json.dumps(inspect_candidates(Path(sys.argv[1]),Path(sys.argv[2])),indent=2))' $Output $Source
+        & python -m tool.mihomo_direct_provenance --build $Output --source $Source
         if ($LASTEXITCODE -ne 0) { throw 'Candidate identity verification failed' }
     } finally { Pop-Location }
 } finally {

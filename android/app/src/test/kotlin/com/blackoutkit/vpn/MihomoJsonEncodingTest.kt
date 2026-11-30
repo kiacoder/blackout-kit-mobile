@@ -21,6 +21,20 @@ class MihomoJsonEncodingTest {
     }
 
     @Test
+    fun quotedEscapePairsDoNotChangeStringBoundaries() {
+        assertEquals(
+            """{"a":"\"/","b":"https://example.test"}""",
+            MihomoJsonEncoding.forNative("""{"a":"\"\/","b":"https:\/\/example.test"}"""),
+        )
+    }
+
+    @Test
+    fun doesNotRepairInvalidEscapesOutsideStrings() {
+        val invalid = """{"a":\/}"""
+        assertEquals(invalid, MihomoJsonEncoding.forNative(invalid))
+    }
+
+    @Test
     fun alreadyCompatibleJsonRemainsIdentical() {
         val input = """{"a":"https://example.test/a","b":"x\\y"}"""
         assertEquals(input, MihomoJsonEncoding.forNative(input))

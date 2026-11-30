@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 from tool.prepare_mihomo_direct_overlay import FILES
+from tool.mihomo_direct_provenance import verify_overlay
 from tool.stage_openvpn_candidate import verify as verify_openvpn
 from tool.verify_mihomo_apk import verify as verify_mihomo
 
@@ -40,7 +41,9 @@ if __name__ == "__main__":
     manifest = (".cache/mihomo-direct-arm-build/DIRECT_BUILD_PROVENANCE.json"
                 if args.direct else ".cache/mihomo-jni/PROVENANCE.json")
     badging = subprocess.check_output([args.aapt, "dump", "badging", str(args.apk)], text=True, encoding="utf-8")
+    mihomo = json.loads((root / manifest).read_text(encoding="utf-8"))
+    if args.direct:
+        verify_overlay((root / manifest).parent / "overlay", mihomo.get("overlayFiles"))
     print(json.dumps(verify(args.apk,
-        json.loads((root / ".cache/openvpn3-jni/SHA256.json").read_text()),
-        json.loads((root / manifest).read_text()),
-        badging, direct=args.direct), indent=2))
+        json.loads((root / ".cache/openvpn3-jni/SHA256.json").read_text(encoding="utf-8")),
+        mihomo, badging, direct=args.direct), indent=2))

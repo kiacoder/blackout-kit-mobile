@@ -624,7 +624,15 @@ class VpnPlugin :
                 val outcome =
                     try {
                         checkConfig.release()
-                        val file = checkConfig.stage(File(context.filesDir, "native-checks"), text)
+                        // The Dart profile builder emits JSON. Apply the same
+                        // slash normalization as launch, without rewriting YAML.
+                        val encoded =
+                            if (spec == EngineCommands.MIHOMO && text.trimStart().startsWith("{")) {
+                                MihomoJsonEncoding.forNative(text)
+                            } else {
+                                text
+                            }
+                        val file = checkConfig.stage(File(context.filesDir, "native-checks"), encoded)
                         val validation =
                             NativeConfigValidator().validate(
                                 spec,

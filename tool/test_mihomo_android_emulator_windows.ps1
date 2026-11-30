@@ -1,11 +1,14 @@
 # Disposable emulator only. The upstream fixture never connects to external hosts.
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
-      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover)
+      [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover,
+      [string]$ApkDirectory)
 $ErrorActionPreference = 'Stop'
 if ($Handover -and (!$DirectTun -or $Hold)) { throw 'Handover requires direct mode without Hold' }
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
+if ($AlreadyInstalled -and $ApkDirectory) { throw 'Choose installed packages or an explicit APK directory, not both' }
+if ($DirectTun -and !$AlreadyInstalled -and !$ApkDirectory) { throw 'Direct mode requires an explicit APK directory or verified installed packages' }
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
@@ -21,20 +24,38 @@ $started = $false
 $restoreWifi = $false
 try {
     if (!$AlreadyInstalled) {
-    foreach ($file in @(
-        '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator.apk',
-        '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator-instrumentation.apk',
-        '.cache/mihomo-emulator-apks/mihomo-emulator.apk',
-        '.cache/mihomo-emulator-apks/mihomo-emulator-instrumentation.apk')) {
-        & $adb -s $Serial install -r (Join-Path $root $file)
-        if ($LASTEXITCODE -ne 0) { throw "Install failed: $file" }
-    }
+        $files = if ($ApkDirectory) {
+            $directory = (Resolve-Path -LiteralPath $ApkDirectory).Path
+            @('engine.apk','engine-test.apk','probe.apk','probe-test.apk') |
+                ForEach-Object { Join-Path $directory $_ }
+        } else {
+            @('.cache/openvpn3-emulator-apks/blackout-openvpn-emulator.apk',
+              '.cache/openvpn3-emulator-apks/blackout-openvpn-emulator-instrumentation.apk',
+              '.cache/mihomo-emulator-apks/mihomo-emulator.apk',
+              '.cache/mihomo-emulator-apks/mihomo-emulator-instrumentation.apk') |
+                ForEach-Object { Join-Path $root $_ }
+        }
+        foreach ($file in $files) {
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing APK: $file" }
+        }
+        foreach ($file in $files) {
+            & $adb -s $Serial install -r $file
+            if ($LASTEXITCODE -ne 0) { throw "Install failed: $file" }
+        }
     }
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN allow
     if ($LASTEXITCODE -ne 0) { throw 'Consent setup failed' }
     & docker run --rm -d --name $name --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 -p 127.0.0.1:11940:11940/tcp -p 127.0.0.1:11940:11940/udp -v "${root}:/repo:ro" blackout-openvpn-server-lab:review python3 /repo/tool/mihomo_android_socks_fixture.py | Out-Null
     if ($LASTEXITCODE -ne 0) { throw 'Fixture failed to start' }
     $started = $true
+    $fixtureReady = $false
+    for ($i=0; $i -lt 40; $i++) {
+        $startup = & docker logs $name
+        if ($startup -contains 'MIHOMO_FIXTURE_READY') { $fixtureReady = $true; break }
+        if ($LASTEXITCODE -ne 0) { throw 'Fixture exited before readiness' }
+        Start-Sleep -Milliseconds 250
+    }
+    if (!$fixtureReady) { throw 'Fixture readiness not confirmed' }
     & $adb -s $Serial shell run-as $engine rm -f files/mihomo-fixture-ready files/mihomo-fixture-stop files/mihomo-fixture-held files/mihomo-fixture-change files/mihomo-fixture-armed files/mihomo-fixture-recovered
     if ($LASTEXITCODE -ne 0) { throw 'Could not reset fixture markers' }
     $probeRunner = "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
@@ -56,7 +77,7 @@ try {
         if ($status -contains 'READY') { $ready = $true; break }
         Start-Sleep -Milliseconds 500
     }
-    if (!$ready) { Receive-Job $job; throw 'Engine readiness failed' }
+    if (!$ready) { Receive-Job $job; & docker logs $name; throw 'Engine readiness failed' }
     $mode = if ($DirectTun) { 'mihomo-direct-probe' } else { 'mihomo-probe' }
     $result = & $adb -s $Serial shell am instrument -w -e mode $mode "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     $result
@@ -125,10 +146,13 @@ try {
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $logs = & docker logs $name
     $logs
-    $markers = @('TCP_FIXTURE_PASS','UDP_FIXTURE_PASS','DNS_FIXTURE_PASS')
-    if ($DirectTun) { $markers += @('TCP6_FIXTURE_PASS','UDP6_FIXTURE_PASS','DNS6_FIXTURE_PASS') }
+    $markers = @('TCP_FIXTURE_PASS','UDP_FIXTURE_PASS','DNS_FIXTURE_PASS','AAAA_FIXTURE_PASS')
+    if ($DirectTun) { $markers += @('TCP6_FIXTURE_PASS','UDP6_FIXTURE_PASS','DNS6_FIXTURE_PASS','AAAA6_FIXTURE_PASS') }
+    $minimum = if ($DirectTun -and $Handover) { 4 } elseif ($DirectTun) { 2 } else { 1 }
     foreach ($marker in $markers) {
-        if ($logs -notcontains $marker) { throw "Upstream did not observe $marker" }
+        if (@($logs | Where-Object { $_ -eq $marker }).Count -lt $minimum) {
+            throw "Upstream did not observe $marker at least $minimum times"
+        }
     }
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }
     Write-Output 'MIHOMO_ANDROID_ACCEPTANCE_PASS'

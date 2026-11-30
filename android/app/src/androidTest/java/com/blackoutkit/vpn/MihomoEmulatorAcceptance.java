@@ -318,9 +318,15 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             socket.receive(reply);
             require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
         }
-        // Raw DNS query to the resolver installed in the VPN network.
+        // Verify both record types, separately from the DNS transport family.
+        dnsPayload(resolver, 1, "192.0.2.80");
+        dnsPayload(resolver, 28, "2001:db8::80");
+    }
+
+    private static void dnsPayload(String resolver, int type, String expected) throws Exception {
         byte[] query = new byte[] {0x12,0x34,1,0,0,1,0,0,0,0,0,0,7,
-            'f','i','x','t','u','r','e',4,'t','e','s','t',0,0,1,0,1};
+            'f','i','x','t','u','r','e',4,'t','e','s','t',0,0,(byte) type,0,1};
+        byte[] address = InetAddress.getByName(expected).getAddress();
         try (DatagramSocket socket = new DatagramSocket()) {
             socket.connect(InetAddress.getByName(resolver), 53);
             socket.setSoTimeout(5000);
@@ -329,8 +335,18 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             socket.receive(reply);
             int n = reply.getLength();
             byte[] data = reply.getData();
-            require(n == query.length + 16 && data[0] == 0x12 && data[1] == 0x34);
-            require(Arrays.equals(Arrays.copyOfRange(data,n-4,n),InetAddress.getByName("192.0.2.80").getAddress()));
+            require(n == query.length + 12 + address.length);
+            require(data[0] == 0x12 && data[1] == 0x34);
+            require((data[2] & 0xff) == 0x81 && (data[3] & 0xff) == 0x80);
+            require(data[6] == 0 && data[7] == 1);
+            require(Arrays.equals(Arrays.copyOfRange(data, 12, query.length),
+                    Arrays.copyOfRange(query, 12, query.length)));
+            int answer = query.length;
+            require((data[answer] & 0xff) == 0xc0 && data[answer + 1] == 12);
+            require(data[answer + 2] == 0 && (data[answer + 3] & 0xff) == type);
+            require(data[answer + 4] == 0 && data[answer + 5] == 1);
+            require(data[answer + 10] == 0 && data[answer + 11] == address.length);
+            require(Arrays.equals(Arrays.copyOfRange(data, n-address.length, n), address));
         }
     }
 

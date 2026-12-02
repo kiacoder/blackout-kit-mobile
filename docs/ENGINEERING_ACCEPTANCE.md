@@ -212,3 +212,9 @@ capture individual deprecation origins in Gradle and Flutter-driven builds.
 This is a diagnostic change, not a Gradle 9 migration or a suppression.
 The previous PR CodeQL summary was neutral while the Swift configuration was
 still running; require completed Swift results and a refreshed summary.
+
+## Private candidate resource sampler (2026-12-02)
+
+Extended `tool/device_metrics.py` with explicit private package selection and disposable x86-64 emulator validation. PSS parser sums per-process summary entries without counting duplicate detail totals; CPU parser distinguishes exact package/process suffixes, includes newly observed `+` entries and excludes exited `-` entries. Six sampler tests and 24 existing packaging checks passed (30/30). Scope excludes standalone native children, so this is not total engine CPU/RAM. CPU is dumpsys-window-based, not interval-integrated; missing readings remain null.
+
+Actual host smoke test: disposable Pixel_8 emulator API 37, exact retained Mihomo fixture APK SHA256 527593329f31bc4eb97bd45056fe2bf8478fc7386f61a6e6685fbdb78d0cfaf6 (older than current branch). Five PSS samples over approximately 36 seconds, min 123930 KiB, median 165846 KiB, max 172054 KiB. Android permission overlay was foreground; report `.cache/phase2-metrics-permission-overlay.json` is startup diagnostic evidence only despite its caller-supplied idle label. CPU was missing in that initial capture; live `+0%` output exposed the parser gap subsequently corrected and unit tested. A second attempt could not establish the foreground application, so no valid idle performance benchmark was produced. Docker daemon unavailable; no connected-load fixture executed. Emulator stopped; no physical device touched. No actual battery, throughput, whole-engine memory or comparative performance claim. No new APK/dependencies or production changes.

@@ -24,7 +24,9 @@ its first available source early. Snapshot counts are regression-tested;
 no refresh wall-clock speedup is claimed.
 The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
 (139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
-no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark
+no numerical phone measurements were recorded. The raw-output emulator retry accepted three direct 1 MiB echo samples
+(median connection 126.699 ms, echo 1,213.650 ms); the VPN service then
+failed its own-UID payload check. The matched Mihomo tunnel benchmark
 remains unaccepted, and measured CPU, PSS, thermal, battery, startup and all-engine
 throughput gates remain open. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
 

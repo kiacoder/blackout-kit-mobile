@@ -84,9 +84,7 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
         sample,
         concurrency: _benchmarkConcurrency,
       );
-      for (final result in results) {
-        _configController.testResults[result.configHash] = result;
-      }
+      _configController.recordTestResults(results);
     } catch (e) {
       if (mounted) {
         Get.snackbar(

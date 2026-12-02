@@ -1,0 +1,151 @@
+// Opt-in host benchmark: flutter test --no-pub tool/library_performance_benchmark_test.dart
+// Synthetic encrypted Hive library, no network traffic and no real profiles.
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:blackout_kit_mobile/controllers/config_controller.dart';
+import 'package:blackout_kit_mobile/models/config.dart';
+import 'package:blackout_kit_mobile/models/config_source.dart';
+import 'package:blackout_kit_mobile/models/test_result.dart';
+import 'package:blackout_kit_mobile/services/config_service.dart';
+import 'package:blackout_kit_mobile/services/github_service.dart';
+import 'package:blackout_kit_mobile/services/secure_vault.dart';
+import 'package:blackout_kit_mobile/services/tester_service.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
+import 'package:logger/logger.dart';
+
+Map<String, int> stats(List<int> values) {
+  final sorted = values.toList()..sort();
+  return {
+    'min_us': sorted.first,
+    'median_us': sorted[sorted.length ~/ 2],
+    'max_us': sorted.last
+  };
+}
+
+void main() {
+  test('matched library filtering and persistence benchmark', () async {
+    const count = 2000;
+    const repetitions = 7;
+    const filterCalls = 20;
+    final root = await Directory.systemTemp.createTemp('bk_benchmark');
+    Hive.init(root.path);
+    final service = ConfigService(
+        keyStore: MemoryKeyStore(), logger: Logger(level: Level.off));
+    await service.initialize();
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService(),
+        logger: Logger(level: Level.off));
+    try {
+      final profiles = List.generate(
+          count,
+          (i) => ConfigParser.parse(
+              'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp#Fixture$i')!);
+      expect(
+          await service.saveConfigs(profiles.take(count ~/ 2).toList(),
+              sourceId: 's1'),
+          count ~/ 2);
+      expect(
+          await service.saveConfigs(profiles.skip(count ~/ 2).toList(),
+              sourceId: 's2'),
+          count ~/ 2);
+      await controller.loadConfigs();
+      controller.sources.value = const [
+        ConfigSource(id: 's1', name: 'One', owner: 'fixture', repo: 'one'),
+        ConfigSource(id: 's2', name: 'Two', owner: 'fixture', repo: 'two'),
+      ];
+      controller.sortBy.value = 'name';
+
+      List<Config> legacyFilter(String source) {
+        final visible = controller.visibleConfigs.toList();
+        final hashes =
+            service.getConfigsBySource(source).map((c) => c.getHash()).toSet();
+        return visible.where((c) => hashes.contains(c.getHash())).toList()
+          ..sort((a, b) => a.displayName.compareTo(b.displayName));
+      }
+
+      List<Config> currentFilter(String source) {
+        controller.filterSource.value = source;
+        return controller.getFilteredConfigs();
+      }
+
+      for (final source in ['s1', 's2']) {
+        expect(currentFilter(source).map((c) => c.getHash()),
+            legacyFilter(source).map((c) => c.getHash()));
+      }
+
+      int measureFilter(List<Config> Function(String) action) {
+        final watch = Stopwatch()..start();
+        var rows = 0;
+        for (var i = 0; i < filterCalls; i++) {
+          rows += action(i.isEven ? 's1' : 's2').length;
+        }
+        watch.stop();
+        expect(rows, filterCalls * count ~/ 2);
+        return watch.elapsedMicroseconds;
+      }
+
+      Future<int> measureWrite(bool batch, int latency) async {
+        final rows = profiles
+            .take(1000)
+            .map((config) => TestResult.success(
+                configHash: config.getHash(), latencyMs: latency))
+            .toList();
+        final watch = Stopwatch()..start();
+        if (batch) {
+          expect(await service.saveLibraryTestResults(rows), isTrue);
+        } else {
+          // The previous controller scheduled individual writes without
+          // awaiting each one. Wait for the whole queue, not each request.
+          await Future.wait(rows.map(service.saveTestResult));
+        }
+        watch.stop();
+        final readback = service.loadTestResults();
+        expect(readback.length, 1000);
+        expect(readback.values.every((r) => r.latencyMs == latency), isTrue);
+        return watch.elapsedMicroseconds;
+      }
+
+      // Warmup both paths and alternate ordering to reduce ordering bias.
+      measureFilter(legacyFilter);
+      measureFilter(currentFilter);
+      await measureWrite(false, 10);
+      await measureWrite(true, 11);
+      final oldFilter = <int>[], newFilter = <int>[];
+      final oldWrite = <int>[], newWrite = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          oldFilter.add(measureFilter(legacyFilter));
+          newFilter.add(measureFilter(currentFilter));
+          oldWrite.add(await measureWrite(false, 20 + i));
+          newWrite.add(await measureWrite(true, 40 + i));
+        } else {
+          newFilter.add(measureFilter(currentFilter));
+          oldFilter.add(measureFilter(legacyFilter));
+          newWrite.add(await measureWrite(true, 40 + i));
+          oldWrite.add(await measureWrite(false, 20 + i));
+        }
+      }
+      // No wall-clock threshold in CI: actual timings depend on host/JIT/disk.
+      stdout.writeln('LIBRARY_BENCHMARK ${jsonEncode({
+            'scope': 'host Flutter test, synthetic encrypted Hive, not Android',
+            'profiles': count,
+            'repetitions': repetitions,
+            'filter_calls': filterCalls,
+            'write_rows': 1000,
+            'legacy_filter': stats(oldFilter),
+            'current_filter': stats(newFilter),
+            'legacy_write': stats(oldWrite),
+            'current_write': stats(newWrite),
+          })}');
+    } finally {
+      await controller.flushTestResults();
+      controller.onClose();
+      await Hive.close();
+      await root.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 3)));
+}

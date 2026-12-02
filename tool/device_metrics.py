@@ -2,6 +2,7 @@
 """Read-only, opt-in Android measurement sampler. No traffic or device data export."""
 import argparse
 import json
+import shlex
 import re
 import statistics
 import subprocess
@@ -29,6 +30,49 @@ def parse_cpu(raw, package=PACKAGE):
     return sum(values) if values else None
 
 
+def parse_package_uid(raw, package):
+    matches = re.findall(rf"(?m)^package:{re.escape(package)}\s+uid:(\d+)\s*$", raw)
+    if len(matches) != 1:
+        raise ValueError("Selected package UID unavailable or ambiguous")
+    uid = int(matches[0])
+    if not 10000 <= uid < 20000:
+        raise ValueError("Expected a user-0 application UID")
+    return uid
+
+
+def parse_uid_processes(raw, uid):
+    """Return only exact numeric UID process identities; never export names."""
+    lines = raw.strip().splitlines()
+    if not lines or lines[0].split() != ["UID", "PID", "NAME"]:
+        raise ValueError("Unsupported Android process inventory format")
+    processes = {}
+    for line in lines[1:]:
+        fields = line.split(None, 2)
+        if len(fields) != 3 or not fields[0].isdigit():
+            raise ValueError("Malformed numeric UID inventory")
+        if int(fields[0]) != uid:
+            continue
+        if not fields[1].isdigit() or int(fields[1]) <= 0:
+            raise ValueError("Malformed process identity")
+        pid = int(fields[1])
+        if pid in processes:
+            raise ValueError("Duplicate process identity")
+        processes[pid] = fields[2]
+    return processes
+
+
+def parse_pid_cpu(raw, pids):
+    # A missing PID is unknown, not zero; dumpsys may omit idle processes.
+    values = {}
+    for value, pid in re.findall(r"(?m)^\s*\+?([\d.]+)%\s+(\d+)/[^\r\n]+?:", raw):
+        pid = int(pid)
+        if pid in pids:
+            if pid in values:
+                return None
+            values[pid] = float(value)
+    return sum(values.values()) if pids and values.keys() == set(pids) else None
+
+
 def parse_battery(raw):
     result = {}
     for name in ("level", "temperature", "voltage", "status"):
@@ -53,6 +97,45 @@ def sample(adb, serial, package=PACKAGE):
     }
 
 
+def verify_installed_apk(adb, serial, package, expected):
+    paths = read(adb, serial, "shell", "pm", "path", package).strip().splitlines()
+    if len(paths) != 1 or not re.fullmatch(r"package:/data/app/[A-Za-z0-9._~+=/\-]+/base\.apk", paths[0]):
+        raise ValueError("Expected a single installed private APK")
+    path = paths[0].removeprefix("package:")
+    raw = read(adb, serial, "shell", "sha256sum", shlex.quote(path))
+    fields = raw.split()
+    if not fields or fields[0].lower() != expected:
+        raise ValueError("Installed APK hash mismatch")
+
+
+def sample_uid(adb, serial, uid):
+    """Measure all visible processes sharing the selected UID, including children."""
+    record = {"elapsed_monotonic_s": time.monotonic(),
+              "pss_kib": None, "cpu_percent": None, "process_count": None,
+              "inventory_stable": False}
+    try:
+        def inventory():
+            return parse_uid_processes(read(adb, serial, "shell", "ps", "-A", "-o",
+                                            "UID,PID,NAME"), uid)
+        before = inventory()
+        if not before or len(before) > 16:
+            raise ValueError("Missing or excessive process inventory")
+        record["process_count"] = len(before)
+        values = [parse_memory(read(adb, serial, "shell", "dumpsys", "meminfo", str(pid)))
+                  for pid in before]
+        cpu = parse_pid_cpu(read(adb, serial, "shell", "dumpsys", "cpuinfo"), before)
+        if inventory() == before:
+            record["inventory_stable"] = True
+            if all(value is not None for value in values):
+                record["pss_kib"] = sum(values)
+            record["cpu_percent"] = cpu
+    except (ValueError, subprocess.SubprocessError, OSError):
+        # Never publish partial totals or raw process data.
+        pass
+    record["battery"] = parse_battery(read(adb, serial, "shell", "dumpsys", "battery"))
+    return record
+
+
 def summarize(samples, field):
     values = [item[field] for item in samples if item[field] is not None]
     return None if not values else {
@@ -71,6 +154,10 @@ def main():
         PACKAGE + ".dualdirecttest"), default=PACKAGE)
     parser.add_argument("--disposable-emulator", action="store_true",
                         help="Require a booted x86-64 emulator for private candidates")
+    parser.add_argument("--uid-processes", action="store_true",
+                        help="Measure the exact private app UID, including native children")
+    parser.add_argument("--expected-apk-sha256",
+                        help="Expected single installed APK hash for UID mode")
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--interval", type=int, default=5)
     args = parser.parse_args()
@@ -85,17 +172,36 @@ def main():
                 or read(args.adb, args.serial, "shell", "getprop", "ro.kernel.qemu").strip() != "1"
                 or read(args.adb, args.serial, "shell", "getprop", "ro.product.cpu.abi").strip() != "x86_64"):
             parser.error("Expected a disposable x86-64 emulator")
+    uid = None
+    expected = args.expected_apk_sha256
+    if args.uid_processes:
+        if (not args.disposable_emulator or args.package == PACKAGE
+                or not expected or not re.fullmatch(r"[a-fA-F0-9]{64}", expected)):
+            parser.error("UID mode requires a private disposable emulator and exact APK SHA-256")
+        expected = expected.lower()
+        verify_installed_apk(args.adb, args.serial, args.package, expected)
+        uid = parse_package_uid(read(args.adb, args.serial, "shell", "pm", "list",
+                                     "packages", "--user", "0", "-U", args.package),
+                                args.package)
+    elif expected:
+        parser.error("Expected APK hash is used only with UID mode")
     readings = []
     start = time.monotonic()
     for index in range(args.samples):
-        record = sample(args.adb, args.serial, args.package)
+        record = (sample_uid(args.adb, args.serial, uid) if uid is not None
+                  else sample(args.adb, args.serial, args.package))
         record["elapsed_monotonic_s"] = round(record["elapsed_monotonic_s"] - start, 3)
         readings.append(record)
         if index + 1 < args.samples:
             time.sleep(args.interval)
+    if uid is not None:
+        verify_installed_apk(args.adb, args.serial, args.package, expected)
     print(json.dumps({
         "scenario": args.scenario, "package": args.package,
-        "scope": "named app processes; standalone native children not included",
+        "scope": ("visible user-0 app UID processes; stable inventory required"
+                  if uid is not None else "named app processes; standalone native children not included"),
+        "installed_apk_sha256": expected,
+        "device_abi": read(args.adb, args.serial, "shell", "getprop", "ro.product.cpu.abi").strip(),
         "api": read(args.adb, args.serial, "shell", "getprop", "ro.build.version.sdk").strip(),
         "samples": readings, "pss_kib": summarize(readings, "pss_kib"),
         "cpu_percent": summarize(readings, "cpu_percent"),

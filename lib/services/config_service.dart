@@ -166,6 +166,22 @@ class ConfigService {
     }
   }
 
+  /// Batch only results for existing profiles, serialized with config deletes.
+  /// The boolean allows the caller to retain failed writes for retry.
+  Future<bool> saveLibraryTestResults(Iterable<TestResult> results) {
+    final snapshot = {for (final result in results) result.configHash: result.toJson()};
+    return _mutateConfigs(() async {
+      try {
+        snapshot.removeWhere((hash, _) => !_configBox.containsKey('config_$hash'));
+        if (snapshot.isNotEmpty) await _resultBox.putAll(snapshot);
+        return true;
+      } catch (_) {
+        _log.e('Error saving test result batch');
+        return false;
+      }
+    });
+  }
+
   /// Load every stored measurement.
   Map<String, TestResult> loadTestResults() {
     try {

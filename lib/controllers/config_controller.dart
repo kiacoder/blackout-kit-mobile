@@ -87,43 +87,96 @@ class ConfigController extends GetxController {
   /// observables change (the config list itself, or the test results that drive
   /// the "speed" ordering).
   int _filterEpoch = 0;
-  String? _filteredCacheKey;
+  (String, String, String, String, int)? _filteredCacheKey;
   List<Config> _filteredCache = const [];
 
   void _invalidateFilterCache() => _filterEpoch++;
 
-  /// Last `testedAt` written per config hash, so a persist pass only touches
-  /// rows that actually changed. Also what makes the write pass idempotent.
-  final Map<String, DateTime?> _persistedTestedAt = {};
-
-  /// Hashes changed since the last flush.
-  final Set<String> _pendingPersist = {};
-
+  final Map<String, TestResult> _pendingPersist = {};
+  final List<Worker> _filterWorkers = [];
   Timer? _persistTimer;
+  Future<bool>? _persistInFlight;
+  int _persistFailures = 0;
+  bool _closed = false;
 
-  /// Coalesces a burst of result changes (a scan updates one per config) into
-  /// a single write pass. Without the delay each measurement triggered a pass.
-  void _scheduleResultPersist() {
-    _persistTimer?.cancel();
-    _persistTimer = Timer(const Duration(milliseconds: 750), _flushResultPersist);
+  /// Update only changed rows; publish one reactive event per result batch.
+  /// Hydration uses testResults directly because loaded rows are already saved.
+  void recordTestResults(Iterable<TestResult> results) {
+    if (_closed) return;
+    final changed = {for (final result in results) result.configHash: result};
+    if (changed.isEmpty) return;
+    _pendingPersist.addAll(changed);
+    testResults.addAll(changed);
+    _invalidateFilterCache();
+    _scheduleResultPersist();
   }
 
-  void _flushResultPersist() {
-    final hashes = _pendingPersist.toList(growable: false);
-    _pendingPersist.clear();
-    for (final hash in hashes) {
-      final result = testResults[hash];
-      if (result == null) continue;
-      _persistedTestedAt[hash] = result.testedAt;
-      configService.saveTestResult(result);
+  void _scheduleResultPersist() {
+    if (_closed || _persistTimer != null || _persistInFlight != null) return;
+    // Fixed coalescing window: sustained updates cannot postpone indefinitely.
+    // Avoid a tight disk-retry loop if the vault becomes unavailable.
+    final delay = Duration(milliseconds: 750 * (1 << _persistFailures));
+    _persistTimer = Timer(delay, () {
+      _persistTimer = null;
+      unawaited(flushTestResults());
+    });
+  }
+
+  /// Drain currently queued rows, retaining failed writes for another attempt.
+  Future<bool> flushTestResults() async {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    final active = _persistInFlight;
+    if (active != null && !await active) return false;
+    while (_pendingPersist.isNotEmpty) {
+      // Another drain may have started while this one awaited.
+      final inFlight = _persistInFlight;
+      if (inFlight != null) {
+        if (!await inFlight) return false;
+        continue;
+      }
+      final batch = Map<String, TestResult>.of(_pendingPersist);
+      _pendingPersist.clear();
+      final pending = _writeResultBatch(batch);
+      _persistInFlight = pending;
+      if (!await pending) return false;
     }
+    return true;
+  }
+
+  Future<bool> _writeResultBatch(Map<String, TestResult> batch) async {
+    var saved = false;
+    try {
+      saved = await configService.saveLibraryTestResults(batch.values);
+    } catch (_) {
+      _log.e('Error saving test result batch');
+    } finally {
+      if (saved) {
+        _persistFailures = 0;
+      } else {
+        if (_persistFailures < 5) _persistFailures++;
+        // Never overwrite a newer update or resurrect a removed result.
+        for (final entry in batch.entries) {
+          if (identical(testResults[entry.key], entry.value)) {
+            _pendingPersist.putIfAbsent(entry.key, () => entry.value);
+          }
+        }
+      }
+      _persistInFlight = null;
+      if (!saved && _pendingPersist.isNotEmpty && !_closed) _scheduleResultPersist();
+    }
+    return saved;
   }
 
   @override
   void onClose() {
-    // Anything still queued must reach disk: the app may be closing.
-    _persistTimer?.cancel();
-    _flushResultPersist();
+    _closed = true;
+    for (final worker in _filterWorkers) {
+      worker.dispose();
+    }
+    _filterWorkers.clear();
+    // Best-effort asynchronous drain; abrupt OS termination is not a flush.
+    unawaited(flushTestResults());
     super.onClose();
   }
 
@@ -136,7 +189,7 @@ class ConfigController extends GetxController {
   void markConnected(Config config) {
     final hash = config.getHash();
     final existing = testResults[hash];
-    testResults[hash] = existing == null
+    final result = existing == null
         ? TestResult.success(configHash: hash)
         : TestResult(
             configHash: hash,
@@ -147,7 +200,7 @@ class ConfigController extends GetxController {
             successCount: existing.successCount,
             totalCount: existing.totalCount,
           );
-    _invalidateFilterCache();
+    recordTestResults([result]);
     _log.i('Marked config as working (connected)');
   }
 
@@ -169,46 +222,28 @@ class ConfigController extends GetxController {
     // "speed" ordering invalidates the memoised filtered list. Watching the
     // observables covers every write path — loadConfigs, the testers, deletes —
     // without each of them having to remember to invalidate by hand.
-    ever(allConfigs, (_) => _invalidateFilterCache());
-    ever(testResults, (_) => _invalidateFilterCache());
+    _filterWorkers.add(ever(allConfigs, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(testResults, (_) => _invalidateFilterCache()));
     // visibleConfigs also depends on which sources are enabled, and toggling a
     // source replaces the list without touching allConfigs - so the cached
     // filter result kept showing a disabled repository's configs until some
     // unrelated change happened to invalidate it.
-    ever(sources, (_) => _invalidateFilterCache());
+    _filterWorkers.add(ever(sources, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(sourceIdByHash, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(sourceIdsByHash, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(savedAtByHash, (_) => _invalidateFilterCache()));
 
     // Persist measurements so a restart does not wipe the tester back to
     // "Untested" for thousands of servers (and connectFastest back to probing
     // blind).
     //
-    // This used to write EVERY result on EVERY change. A scan updates one
-    // result per config, so with thousands of configs that is one full Hive
-    // write pass per measurement - quadratic, and it made the scan crawl. Now
-    // only results whose testedAt actually changed are written, and bursts are
-    // coalesced into a single pass.
-    ever(testResults, (Map<String, TestResult> results) {
-      var dirty = false;
-      for (final entry in results.entries) {
-        final saved = _persistedTestedAt[entry.key];
-        if (saved != entry.value.testedAt) {
-          _pendingPersist.add(entry.key);
-          dirty = true;
-        }
-      }
-      if (dirty) _scheduleResultPersist();
-    });
-
+    // All new measurements use recordTestResults; hydration never queues writes.
     _log.i('ConfigController initialized');
 
     // Hydrate stored measurements before the config list so the UI renders
     // with results on the very first frame.
     final stored = configService.loadTestResults();
     if (stored.isNotEmpty) {
-      // Mark them as persisted up front, otherwise the first change would
-      // rewrite every restored row.
-      for (final entry in stored.entries) {
-        _persistedTestedAt[entry.key] = entry.value.testedAt;
-      }
       testResults.addAll(stored);
       _log.i('Restored ${stored.length} stored test results');
     }
@@ -251,8 +286,9 @@ class ConfigController extends GetxController {
     final enabled = sources.where((s) => s.isEnabled).map((s) => s.id).toSet();
     return allConfigs.where((c) {
       final hash = c.getHash();
-      final ids = sourceIdsByHash[hash];
-      if (ids == null || ids.isEmpty) return true;
+      final ids = sourceIdsByHash[hash] ??
+          (sourceIdByHash[hash] == null ? const <String>{} : {sourceIdByHash[hash]!});
+      if (ids.isEmpty) return true;
       return ids.any(enabled.contains);
     }).toList();
   }
@@ -453,10 +489,7 @@ class ConfigController extends GetxController {
         concurrency: concurrency,
       );
 
-      // Store results in ONE mutation: the persistence watcher below saves
-      // on every map change, so per-result puts would trigger O(n²) Hive
-      // writes across the batch.
-      testResults.addAll({for (final r in results) r.configHash: r});
+      recordTestResults(results);
 
       // Calculate rankings
       final rankings = testerService.rankConfigs(results);
@@ -474,7 +507,7 @@ class ConfigController extends GetxController {
   Future<void> testConfig(Config config) async {
     try {
       final result = await testerService.testConfig(config);
-      testResults[config.getHash()] = result;
+      recordTestResults([result]);
       _log.i('Tested config');
     } catch (_) {
       _log.e('Error testing config');
@@ -489,8 +522,8 @@ class ConfigController extends GetxController {
   /// The result only actually changes when the config list, the test results or
   /// a filter does, so it is cached against those and invalidated explicitly.
   List<Config> getFilteredConfigs() {
-    final key = '${filterProtocol.value}|${filterSource.value}|'
-        '${sortBy.value}|${searchQuery.value.trim().toLowerCase()}|$_filterEpoch';
+    final key = (filterProtocol.value, filterSource.value,
+        sortBy.value, searchQuery.value.trim().toLowerCase(), _filterEpoch);
     if (key == _filteredCacheKey) return _filteredCache;
 
     final filtered = _computeFilteredConfigs();
@@ -507,7 +540,7 @@ class ConfigController extends GetxController {
   }
 
   List<Config> _computeFilteredConfigs() {
-    var filtered = visibleConfigs.toList();
+    var filtered = visibleConfigs;
 
     // Search across the display fields without repeated Hive reads. Resolve
     // source labels from the already-loaded source and attribution maps.
@@ -537,20 +570,15 @@ class ConfigController extends GetxController {
 
     // Filter by source.
     //
-    // `getConfigsBySource` re-reads the whole Hive box, so calling it per
-    // config was O(n^2) — 7.6k configs meant tens of millions of comparisons
-    // plus a full box scan for each one. Resolve the source's hashes once.
-    if (filterSource.value != 'all') {
-      final sourceHashes = configService
-          .getConfigsBySource(filterSource.value)
-          .map((c) => c.getHash())
-          .toSet();
-      // Only configs that actually belong to the chosen source. The previous
-      // predicate also kept every config with a stored test result, so picking
-      // one repository still listed configs from every other source.
-      filtered = filtered
-          .where((c) => sourceHashes.contains(c.getHash()))
-          .toList();
+    // The loaded snapshot already has all owners, including shared sources.
+    // No Hive reads, parsing or hashing of stored documents on a filter change.
+    final selectedSource = filterSource.value;
+    if (selectedSource != 'all') {
+      filtered = filtered.where((config) {
+        final hash = config.getHash();
+        return sourceIdsByHash[hash]?.contains(selectedSource) ??
+            sourceIdByHash[hash] == selectedSource;
+      }).toList();
     }
 
     // Sort
@@ -669,7 +697,7 @@ class ConfigController extends GetxController {
     testingHashes.add(hash);
     try {
       final result = await testerService.testConfig(config);
-      testResults[hash] = result;
+      recordTestResults([result]);
       _action('config_tested', {
         'config': config.displayName,
         'ok': result.isWorking,
@@ -698,6 +726,7 @@ class ConfigController extends GetxController {
       }
       allConfigs.remove(config);
       testResults.remove(config.getHash());
+      _pendingPersist.remove(config.getHash());
 
       // A deleted config must not stay "connected". The tunnel kept running
       // with no library record behind it, so the UI showed a live session for

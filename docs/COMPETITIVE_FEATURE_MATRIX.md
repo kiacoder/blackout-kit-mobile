@@ -1,14 +1,14 @@
 # Competitive feature matrix — Project Blackout
 
-Baseline: maintainer update, 2026-11-27. This is a planning ledger, not an audited comparison or release capability claim. Prioritize OpenVPN and Mihomo before the remaining expansion.
+Updated 2026-12-02. This is a planning ledger, not an audited comparison or release capability claim. The maintainer reported successful use of the private ARM64 dual-engine test APK at 77c9c46 on Redmi 13; no per-engine acceptance matrix was recorded. Published and development capabilities are distinguished in [engine support](../ENGINE_SUPPORT.md). Prioritize OpenVPN and Mihomo before the remaining expansion.
 
 | Feature | Blackout Kit Mobile status |
 | --- | --- |
 | Xray / VLESS / VMess / Trojan / Shadowsocks | Existing runtime; preserve regressions |
 | sing-box / Hysteria2 / TUIC / AnyTLS | Maintainer reports working; exact build and protocol evidence required for release |
 | Native WireGuard and AmneziaWG | Maintainer reports working; this branch still has a debug acceptance gate |
-| OpenVPN | Private Android service candidate; host OpenSSL and pinned Mbed TLS labs verified TCP/UDP payloads and exact server identity rejection; Android runtime unverified |
-| Mihomo | Experimental adapter; API 24 artifacts built; Android traffic pending |
+| OpenVPN | Private Android native candidate; controlled real-server TLS/TCP/UDP and Android IPv6 traffic evidence; broader profile and device acceptance open |
+| Mihomo | Private direct-TUN candidate; controlled Android IPv4/IPv6 TCP, UDP, DNS and handover evidence; providers, full performance and security acceptance open |
 | Tor, Psiphon, Geph, Lantern, WARP/MASQUE | Planned or catalogue-only; feasibility and licensing review required |
 | Independent Rust core | Experimental; not a complete replacement |
 | FLUX, scanning, failover, site checks | Existing functionality; retain regression coverage |

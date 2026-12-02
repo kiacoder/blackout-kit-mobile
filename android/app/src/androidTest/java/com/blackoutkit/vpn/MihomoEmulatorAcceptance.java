@@ -41,12 +41,14 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     private boolean holdTest;
     private boolean handoverTest;
     private boolean brokerTest;
+    private boolean performanceTest;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         holdTest = args != null && "hold".equals(args.getString("mode"));
         handoverTest = args != null && "handover".equals(args.getString("mode"));
         brokerTest = args != null && "broker".equals(args.getString("mode"));
+        performanceTest = args != null && "performance".equals(args.getString("mode"));
         start();
     }
 
@@ -155,7 +157,11 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             }
             require(ready.createNewFile());
             phase = "probe";
-            deadline = SystemClock.elapsedRealtime() + (handoverTest ? 120000 : 75000);
+            // The performance runner adds a second independent probe and
+            // resource samples. Keep the fixture alive for that bounded lab
+            // window instead of expiring the tunnel during measurement.
+            deadline = SystemClock.elapsedRealtime() +
+                    (performanceTest ? 240000 : handoverTest ? 120000 : 75000);
             long priorConnected = 0;
             long priorHandle = 0;
             while (!stop.exists() && SystemClock.elapsedRealtime() < deadline) {

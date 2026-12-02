@@ -16,6 +16,7 @@ if ($Performance -and (!$DirectTun -or $Hold -or $Handover -or !$MetricsOutput -
 if (!$Performance -and ($MetricsOutput -or $EngineApkSha256)) { throw 'Metrics options require Performance' }
 if ($Performance -and (Test-Path -LiteralPath $MetricsOutput)) { throw 'Metrics output already exists' }
 $root = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'mihomo_probe_result.ps1')
 $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
 if ((& $adb -s $Serial shell getprop ro.kernel.qemu).Trim() -ne '1' -or
@@ -87,28 +88,37 @@ try {
             if ($count -eq 0) { Write-Output 'MIHOMO_PROBE_EXIT_INFO_UNAVAILABLE' }
         } catch { Write-Output 'MIHOMO_PROBE_EXIT_INFO_UNAVAILABLE' }
     }
-    function Invoke-PerformanceProbe([string]$mode) {
-        $perfJob = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
+    function Invoke-BoundedProbe([string]$mode, [int]$timeoutSeconds, [string]$passMarker) {
+        $probeJob = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
             & $exe -s $serial shell am instrument -w -e mode $mode $runner
+            if ($LASTEXITCODE -ne 0) { throw 'ADB instrumentation transport failed' }
         } -ArgumentList $adb,$Serial,$probeRunner,$mode
         try {
-            if (!(Wait-Job $perfJob -Timeout 65)) { throw 'Synthetic performance deadline exceeded' }
-            $output = Receive-Job $perfJob
-            $output
-            if (($output -join "`n") -notmatch 'MIHOMO_PERF_PASS' -or
-                @($output | Where-Object { $_ -match '^MIHOMO_PERF_SAMPLE ' }).Count -ne 3) {
-                Write-ProbeExitEvidence
-                throw 'Performance probe incomplete'
+            if (!(Wait-Job $probeJob -Timeout $timeoutSeconds)) {
+                throw 'Independent probe deadline exceeded'
             }
+            $output = @(Receive-Job $probeJob)
+            $output
+            if ($probeJob.State -ne 'Completed') { throw 'Independent probe job failed' }
+            Assert-MihomoProbeResult $output $passMarker
+        } catch {
+            Write-ProbeExitEvidence
+            throw
         } finally {
-            Stop-Job $perfJob -ErrorAction SilentlyContinue
-            Remove-Job $perfJob -Force
+            Stop-Job $probeJob -ErrorAction SilentlyContinue
+            Remove-Job $probeJob -Force
         }
+    }
+    function Invoke-PerformanceProbe([string]$mode) {
+        $output = @(Invoke-BoundedProbe $mode 65 'MIHOMO_PERF_PASS')
+        $output
+        $expectedMode = if ($mode -eq 'mihomo-perf-direct') { 'direct' } else { 'tunnel' }
+        Assert-MihomoPerformanceSamples $output $expectedMode
     }
     if ($Performance) { Invoke-PerformanceProbe 'mihomo-perf-direct' }
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $runner = "$engine.test/com.blackoutkit.vpn.MihomoEmulatorAcceptance"
-    $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } else { 'normal' }
+    $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } elseif ($Performance) { 'performance' } else { 'normal' }
     $job = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
         & $exe -s $serial shell am instrument -w -e mode $mode $runner
     } -ArgumentList $adb,$Serial,$runner,$serviceMode
@@ -121,12 +131,11 @@ try {
     }
     if (!$ready) { Receive-Job $job; & docker logs $name; throw 'Engine readiness failed' }
     $mode = if ($DirectTun) { 'mihomo-direct-probe' } else { 'mihomo-probe' }
-    $result = & $adb -s $Serial shell am instrument -w -e mode $mode "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
-    $result
-    if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') {
-        Write-ProbeExitEvidence
+    try {
+        Invoke-BoundedProbe $mode 65 'MIHOMO_ANDROID_PROBE_PASS'
+    } catch {
         & docker logs $name
-        throw 'Probe failed'
+        throw
     }
     if ($Performance) {
         Invoke-PerformanceProbe 'mihomo-perf-tunnel'
@@ -197,10 +206,11 @@ try {
     }
     & $adb -s $Serial shell run-as $engine touch files/mihomo-fixture-stop
     if ($LASTEXITCODE -ne 0) { throw 'Stop request failed' }
-    $null = Wait-Job $job -Timeout 25
-    $result = Receive-Job $job
+    if (!(Wait-Job $job -Timeout 25)) { throw 'Service cleanup deadline exceeded' }
+    $result = @(Receive-Job $job)
     $result
-    if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_SERVICE_PASS') { throw 'Service cleanup failed' }
+    if ($job.State -ne 'Completed') { throw 'Service instrumentation failed' }
+    Assert-MihomoProbeResult $result 'MIHOMO_ANDROID_SERVICE_PASS'
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $logs = & docker logs $name
     $logs
@@ -218,7 +228,7 @@ try {
 } finally {
     if ($restoreWifi) { & $adb -s $Serial shell svc wifi enable }
     & $adb -s $Serial shell am force-stop $engine
-    if ($Performance) { & $adb -s $Serial shell am force-stop $probe }
+    & $adb -s $Serial shell am force-stop $probe
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force }
     if ($started) { & docker stop -t 2 $name | Out-Null }

@@ -1,4 +1,36 @@
-# Current status — 2026-11-27
+# Current status — 2026-12-02
+
+## v1.20.0 development checkpoint
+
+The published release remains v1.19.4. Development PR #29, branch
+`release/v1.20.0-blackout-expansion`, includes a private dual-engine Android
+candidate with OpenVPN and Mihomo direct TUN, not enabled in the public release.
+
+- Maintainer reported successful use of the ARM64 private APK from source
+  `77c9c46` on a Redmi 13 on 2026-12-02. APK SHA-256:
+  `eceede9bcf321fec2b59959c32ef1058e4f4363fa1a939106bed5fb57b04eff5`.
+  This is a general manual success report, not a recorded per-profile,
+  leak, recovery or quantified performance acceptance matrix.
+- Latest verified local suites for that checkpoint: Flutter 724/724,
+  Android JVM 139/139, Rust host 27/27, focused fixture/packaging 46/46.
+  These were separate runs. Both ARM ABI test artifacts passed signature,
+  pinned-engine and size-budget checks.
+- Hosted Android narrow source compilation initially failed after the push
+  because its explicit source list omitted MihomoJsonEncoding. Fixed in
+  `c3ad504`; both subsequent native host jobs passed. Factory checks passed;
+  iOS was still pending at review.
+- Authenticated v3 vault remains experimental; production migration, fresh
+  hash-bound scans, external audit, complete native device matrix and
+  independent reproducibility remain release gates.
+- Host library filtering and persistence benchmarks have measured improvements;
+  Android full runtime resource, frame timing, throughput, battery and thermal
+  acceptance remain open. No v1.20.0 stable release or Rust core promotion.
+
+See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md),
+[engine acceptance](docs/OPENVPN_MIHOMO_ACCEPTANCE.md) and
+[release plan](docs/V1_20_0_PLAN.md) for detailed limitations.
+
+## Published baseline — 2026-11-27
 
 Published [v1.19.4](https://github.com/kiacoder/blackout-kit-mobile/releases/tag/v1.19.4) (2026-11-27, source 43c6d91; app version 1.19.4+2064). Signed Android ARM64, ARMv7 and universal APKs and an unsigned iOS IPA are available. All six tagged workflows passed, including [release build and security evidence](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/45970154024). Nine main workflows passed at the same commit, including code quality, supply chain and unsigned iOS build.
 

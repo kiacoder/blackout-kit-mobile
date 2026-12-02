@@ -722,17 +722,7 @@ class VpnPlugin :
                 result.success(null)
                 return
             }
-            val socksPort = connection.lastSocksPort
-            Thread {
-                val ip = fetchExitIpThroughTunnel(socksPort)
-                main.post {
-                    if (ip != null) {
-                        result.success(ip)
-                    } else {
-                        result.success(null)
-                    }
-                }
-            }.start()
+            submitTunnelDiagnostic(result, ::fetchExitIpThroughTunnel)
         }
 
         private fun fetchExitIpThroughTunnel(socksPort: Int): String? {
@@ -777,6 +767,8 @@ class VpnPlugin :
                         requestMethod = "GET"
                         doInput = true
                         instanceFollowRedirects = false
+                        useCaches = false
+                        setRequestProperty("Connection", "close")
                     }
                 val code = conn.responseCode
                 if (code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
@@ -822,20 +814,46 @@ class VpnPlugin :
                 result.success(null)
                 return
             }
-            val socksPort = connection.lastSocksPort
+            submitTunnelDiagnostic(result) { port ->
+                fetchBodyThroughSocks(urlStr, port, timeoutMs)
+            }
+        }
+
+        private fun submitTunnelDiagnostic(
+            result: MethodChannel.Result,
+            fetch: (Int) -> String?,
+        ) {
             val session = BlackoutVpnService.connectedAtMs
-            Thread {
-                val body = fetchBodyThroughSocks(urlStr, socksPort, timeoutMs)
-                main.post {
-                    result.success(
-                        body.takeIf {
-                            BlackoutVpnService.isRunning &&
-                                !BlackoutVpnService.activeNativeTunnel &&
-                                BlackoutVpnService.connectedAtMs == session
-                        },
-                    )
-                }
-            }.start()
+            val socksPort = connection.lastSocksPort
+            val attachedChannel = channel
+            if (attachedChannel == null || !diagnosticSessionCurrent(session) || !TunnelDiagnosticPolicy.tryAcquire()) {
+                result.success(null)
+                return
+            }
+            try {
+                Thread({
+                    val body =
+                        try {
+                            if (diagnosticSessionCurrent(session)) fetch(socksPort) else null
+                        } catch (_: Exception) {
+                            null
+                        } finally {
+                            TunnelDiagnosticPolicy.release()
+                        }
+                    main.post {
+                        result.success(
+                            body.takeIf {
+                                channel === attachedChannel &&
+                                    connection.lastSocksPort == socksPort &&
+                                    diagnosticSessionCurrent(session)
+                            },
+                        )
+                    }
+                }, "blackout-tunnel-diagnostic").start()
+            } catch (_: Exception) {
+                TunnelDiagnosticPolicy.release()
+                result.success(null)
+            }
         }
 
         fun handleProbeStart(
@@ -921,6 +939,15 @@ class VpnPlugin :
         }
     }
 }
+
+private fun diagnosticSessionCurrent(session: Long): Boolean =
+    TunnelDiagnosticPolicy.sessionMatches(
+        session,
+        BlackoutVpnService.connectedAtMs,
+        BlackoutVpnService.isRunning,
+        BlackoutVpnService.activeNativeTunnel,
+        BlackoutVpnService.activeProtocolId,
+    )
 
 /** Validate a numeric exit-IP response without resolving arbitrary hostnames. */
 private fun looksLikeIp(value: String): Boolean =

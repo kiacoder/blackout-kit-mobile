@@ -97,3 +97,11 @@ credentials until its migration and security gates have been satisfied.
 References:
 - https://pub.dev/packages/cryptography/versions/2.9.0
 - https://pub.dev/documentation/cryptography/latest/cryptography/AesGcm-class.html
+
+## Disk-backed synthetic experiment (2026-12-02)
+
+Added `tool/vault_disk_experiment.dart`: writes only authenticated ciphertext records, encrypted inventory (reserved `inventory` context bound to the generation ID), manifest and commit marker in an exclusively owned temporary fixture directory. Bounded file reads, strict file inventory, no overwriting existing generations, flush and close/reopen readback precede commit creation. Writer snapshots key and records before yielding. Recovery requires an independently supplied generation ID and committed expectation. Partial files and unexpected inventory fail closed without deleting evidence.
+
+Ten additional tests exercise reopen, absence vs expected commitment, four injected interruption boundaries, ciphertext and encrypted inventory tampering, unexpected files, missing marker, wrong key, attempted overwrite and caller buffer mutation. Synthetic secret and record-ID canaries are absent from stored file contents. Full Flutter 682/682 passed with zero settings-save errors; three changed Dart files analyzed clean. The combined experiment suite now contains 25 tests (7 record + 8 generation + 10 disk).
+
+This is deliberately not a production migration: exceptions at checkpoints simulate interruption, not abrupt process death or power loss. Exclusive temporary-directory ownership is a precondition, not a cross-process locking or hostile-filesystem guarantee. Directory fsync, trusted generation selection, actual v2 conversion, recovery policy, replay protection, device tests and independent review remain open. No shipping vault/key/dependency changes, no fresh APK or MobSF scan. Buffer clearing is best effort; ciphertext sizes/counts remain visible.

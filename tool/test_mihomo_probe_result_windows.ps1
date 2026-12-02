@@ -28,4 +28,41 @@ Expect-Refusal { Assert-MihomoPerformanceSamples $samples[0..1] 'direct' }
 Expect-Refusal { Assert-MihomoPerformanceSamples ($samples + $samples[0]) 'direct' }
 Expect-Refusal { Assert-MihomoPerformanceSamples ($samples -replace '1048576','0') 'direct' }
 Expect-Refusal { Assert-MihomoPerformanceSamples ($samples -replace 'echo_ns=\d+','echo_ns=0') 'direct' }
+
+$directory = Join-Path ([IO.Path]::GetTempPath()) "mihomo-result-$([Guid]::NewGuid().ToString('N'))"
+[IO.Directory]::CreateDirectory($directory) | Out-Null
+try {
+    $path = Join-Path $directory 'metrics.json'
+    Publish-MihomoMetrics $path @('{ "samples": [] }')
+    if ((Get-Content -LiteralPath $path -Raw).Trim() -cne '{ "samples": [] }') {
+        throw 'Published report changed'
+    }
+    $count++
+    Expect-Refusal { Publish-MihomoMetrics $path @('replacement') }
+    if ((Get-Content -LiteralPath $path -Raw).Trim() -cne '{ "samples": [] }') {
+        throw 'Existing report overwritten'
+    }
+    if (@(Get-ChildItem -LiteralPath $directory -Force).Count -ne 1) {
+        throw 'Temporary report not cleaned up'
+    }
+    $count++
+    Expect-Refusal { Publish-MihomoMetrics (Join-Path $directory 'missing/report.json') @('unavailable') }
+} finally {
+    Remove-Item -LiteralPath $directory -Recurse -Force
+}
+
+Assert-MihomoInstallResult @('Performing Streamed Install', 'Success')
+$count++
+Expect-Refusal { Assert-MihomoInstallResult @('Performing Streamed Install') }
+Expect-Refusal { Assert-MihomoInstallResult @('Success', 'Failure [INSTALL_FAILED]') }
+Expect-Refusal { Assert-MihomoInstallResult @('Success', 'Success') }
+
+if (Invoke-MihomoCleanupStep 'synthetic failure' { throw 'fixture' }) {
+    throw 'Failed cleanup was accepted'
+}
+$count++
+if (!(Invoke-MihomoCleanupStep 'synthetic success' { 'ignored output' })) {
+    throw 'Successful subsequent cleanup was rejected'
+}
+$count++
 Write-Output "MIHOMO_PROBE_RESULT_TESTS_PASS $count"

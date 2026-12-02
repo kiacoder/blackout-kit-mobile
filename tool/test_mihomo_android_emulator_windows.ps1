@@ -29,6 +29,7 @@ $name = "blackout-mihomo-lab-$PID"
 $job = $null
 $started = $false
 $restoreWifi = $false
+$pendingMetrics = $null
 try {
     if (!$AlreadyInstalled) {
         $files = if ($ApkDirectory) {
@@ -46,8 +47,20 @@ try {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing APK: $file" }
         }
         foreach ($file in $files) {
-            & $adb -s $Serial install -r $file
-            if ($LASTEXITCODE -ne 0) { throw "Install failed: $file" }
+            $installJob = Start-Job -ScriptBlock { param($exe,$serial,$apk)
+                & $exe -s $serial install -r $apk
+                if ($LASTEXITCODE -ne 0) { throw 'APK installation transport failed' }
+            } -ArgumentList $adb,$Serial,$file
+            try {
+                if (!(Wait-Job $installJob -Timeout 120)) { throw 'APK installation deadline exceeded' }
+                $result = @(Receive-Job $installJob)
+                $result
+                if ($installJob.State -ne 'Completed') { throw 'APK installation job failed' }
+                Assert-MihomoInstallResult $result
+            } finally {
+                Stop-Job $installJob -ErrorAction SilentlyContinue
+                Remove-Job $installJob -Force
+            }
         }
     }
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN allow
@@ -67,9 +80,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Could not reset fixture markers' }
     $probeRunner = "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     function Assert-Sentinel([string]$mode) {
-        $result = & $adb -s $Serial shell am instrument -w -e mode $mode $probeRunner
-        $result
-        if (($result -join "`n") -notmatch 'MIHOMO_SENTINEL_PASS') { throw "Sentinel failed: $mode" }
+        Invoke-BoundedProbe $mode 65 'MIHOMO_SENTINEL_PASS'
     }
     # Retain only numeric exit reason metadata for this exact private probe
     # package; do not dump unrelated logcat entries or raw exit descriptions.
@@ -121,6 +132,7 @@ try {
     $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } elseif ($Performance) { 'performance' } else { 'normal' }
     $job = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
         & $exe -s $serial shell am instrument -w -e mode $mode $runner
+        if ($LASTEXITCODE -ne 0) { throw 'Service instrumentation transport failed' }
     } -ArgumentList $adb,$Serial,$runner,$serviceMode
     $ready = $false
     for ($i=0; $i -lt 120; $i++) {
@@ -146,8 +158,7 @@ try {
         if (@($report.samples | Where-Object { $_.inventory_stable -and $_.process_count -ge 2 -and $null -ne $_.pss_kib }).Count -ne 3) {
             throw 'Full connected PSS inventory was not established'
         }
-        $metrics | Set-Content -LiteralPath $MetricsOutput -Encoding UTF8
-        Write-Output 'MIHOMO_CONNECTED_PSS_PASS'
+        $pendingMetrics = @($metrics)
     }
     if ($Handover) {
         $wifi = (& $adb -s $Serial shell cmd wifi status) -join "`n"
@@ -180,9 +191,7 @@ try {
             Start-Sleep -Milliseconds 500
         }
         if (!$recovered) { Receive-Job $job; throw 'Handover recovery unverified' }
-        $result = & $adb -s $Serial shell am instrument -w -e mode mihomo-direct-probe $probeRunner
-        $result
-        if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') { throw 'Post-handover independent probe failed' }
+        Invoke-BoundedProbe 'mihomo-direct-probe' 65 'MIHOMO_ANDROID_PROBE_PASS'
         Write-Output 'MIHOMO_RETAINED_HANDOVER_PASS'
     }
     if ($Hold) {
@@ -213,6 +222,7 @@ try {
     Assert-MihomoProbeResult $result 'MIHOMO_ANDROID_SERVICE_PASS'
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $logs = & docker logs $name
+    if ($LASTEXITCODE -ne 0) { throw 'Upstream fixture evidence unavailable' }
     $logs
     $markers = @('TCP_FIXTURE_PASS','UDP_FIXTURE_PASS','DNS_FIXTURE_PASS','AAAA_FIXTURE_PASS')
     if ($DirectTun) { $markers += @('TCP6_FIXTURE_PASS','UDP6_FIXTURE_PASS','DNS6_FIXTURE_PASS','AAAA6_FIXTURE_PASS') }
@@ -224,12 +234,43 @@ try {
     }
     if ($Performance -and @($logs | Where-Object { $_ -eq 'BULK_FIXTURE_PASS' }).Count -ne 6) { throw 'Bulk upstream count mismatch' }
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }
-    Write-Output 'MIHOMO_ANDROID_ACCEPTANCE_PASS'
 } finally {
-    if ($restoreWifi) { & $adb -s $Serial shell svc wifi enable }
-    & $adb -s $Serial shell am force-stop $engine
-    & $adb -s $Serial shell am force-stop $probe
-    & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
-    if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force }
-    if ($started) { & docker stop -t 2 $name | Out-Null }
+    $cleanupFailed = $false
+    if ($restoreWifi) {
+        if (!(Invoke-MihomoCleanupStep 'Wi-Fi restore' {
+            & $adb -s $Serial shell svc wifi enable
+            if ($LASTEXITCODE -ne 0) { throw 'Wi-Fi restore failed' }
+        })) { $cleanupFailed = $true }
+    }
+    foreach ($package in @($engine, $probe)) {
+        if (!(Invoke-MihomoCleanupStep 'private app stop' {
+            & $adb -s $Serial shell am force-stop $package
+            if ($LASTEXITCODE -ne 0) { throw 'App stop failed' }
+        })) { $cleanupFailed = $true }
+    }
+    if (!(Invoke-MihomoCleanupStep 'VPN consent reset' {
+        & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
+        if ($LASTEXITCODE -ne 0) { throw 'Consent reset failed' }
+    })) { $cleanupFailed = $true }
+    if ($job) {
+        if (!(Invoke-MihomoCleanupStep 'service job disposal' {
+            Stop-Job $job -ErrorAction SilentlyContinue
+            Remove-Job $job -Force
+        })) { $cleanupFailed = $true }
+    }
+    if ($started) {
+        if (!(Invoke-MihomoCleanupStep 'local fixture stop' {
+            & docker stop -t 2 $name
+            if ($LASTEXITCODE -ne 0) { throw 'Fixture stop failed' }
+        })) { $cleanupFailed = $true }
+    }
 }
+# An exception in the acceptance body skips publication. A successful body
+# still needs successful host cleanup before its result becomes authoritative.
+if ($cleanupFailed) { throw 'Acceptance cleanup incomplete' }
+if ($Performance) {
+    if (!$pendingMetrics) { throw 'Connected metrics unavailable' }
+    Publish-MihomoMetrics $MetricsOutput $pendingMetrics
+    Write-Output 'MIHOMO_CONNECTED_PSS_PASS'
+}
+Write-Output 'MIHOMO_ANDROID_ACCEPTANCE_PASS'

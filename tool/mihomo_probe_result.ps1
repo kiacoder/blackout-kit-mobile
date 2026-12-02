@@ -15,3 +15,44 @@ function Assert-MihomoPerformanceSamples([string[]]$Lines, [ValidateSet('direct'
         throw 'Performance sample inventory invalid'
     }
 }
+
+# Publish only after all acceptance gates. A same-directory move prevents
+# a partially written final report and refuses any existing destination.
+function Publish-MihomoMetrics([string]$Path, [string[]]$Lines) {
+    $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
+    $directory = [IO.Path]::GetDirectoryName($destination)
+    if (![IO.Directory]::Exists($directory)) { throw 'Metrics directory unavailable' }
+    $temporary = [IO.Path]::Combine($directory, ".mihomo-metrics-$([Guid]::NewGuid().ToString('N')).tmp")
+    $created = $false
+    try {
+        $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        $created = $true
+        try {
+            $bytes = [Text.UTF8Encoding]::new($false).GetBytes(($Lines -join "`n") + "`n")
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush($true)
+        } finally { $stream.Dispose() }
+        [IO.File]::Move($temporary, $destination)
+    } finally {
+        if ($created -and [IO.File]::Exists($temporary)) { [IO.File]::Delete($temporary) }
+    }
+}
+
+function Assert-MihomoInstallResult([string[]]$Lines) {
+    if (@($Lines | Where-Object { $_.Trim() -ceq 'Success' }).Count -ne 1 -or
+        ($Lines -join "`n") -match '(?im)^\s*(Failure|Error|adb: failed)') {
+        throw 'APK installation not confirmed'
+    }
+}
+
+# A failing cleanup operation must not prevent the remaining cleanup steps
+# or replace the original acceptance error.
+function Invoke-MihomoCleanupStep([string]$Label, [scriptblock]$Action) {
+    try {
+        & $Action | Out-Null
+        return $true
+    } catch {
+        Write-Warning "Cleanup incomplete: $Label"
+        return $false
+    }
+}

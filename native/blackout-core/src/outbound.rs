@@ -204,6 +204,34 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wireguard_configs_still_refuse_without_unused_dependency() {
+        let base = serde_json::json!({
+            "protocol": "wireguard",
+            "server": "fixture.invalid",
+            "server_port": 51820,
+            "private_key": "fixture",
+            "public_key": "fixture",
+            "local_address": ["192.0.2.1/32"]
+        });
+        let mut awg = base.clone();
+        awg["protocol"] = serde_json::json!("amneziawg");
+        for key in ["jc", "jmin", "jmax", "s1", "s2", "h1", "h2", "h3", "h4"] {
+            awg[key] = serde_json::json!(0);
+        }
+        for (profile, expected) in [(base, "wireguard"), (awg, "amneziawg")] {
+            let config: OutboundConfig = serde_json::from_value(profile).unwrap();
+            let outbound = build_outbound(&config);
+            assert!(
+                matches!(&outbound, TcpOutbound::Unsupported { protocol, .. } if *protocol == expected)
+            );
+            match outbound.connect_tcp("127.0.0.1:9".parse().unwrap()).await {
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::Unsupported),
+                Ok(_) => panic!("unimplemented protocol unexpectedly connected"),
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn unsupported_outbound_returns_clear_error() {
         let outbound = TcpOutbound::Unsupported {
             protocol: "hysteria2",

@@ -1,7 +1,7 @@
 //! WireGuard & AmneziaWG User-space Engine
 //!
-//! Provides pure userspace WireGuard tunneling with optional AmneziaWG
-//! header and junk packet obfuscation (Jc, Jmin, Jmax, S1, S2, H1-H4).
+//! Configuration scaffolding only; no WireGuard tunnel implementation.
+//! Runtime admission must refuse both protocols until integration is verified.
 
 pub struct WireGuardDialer {
     pub server: String,

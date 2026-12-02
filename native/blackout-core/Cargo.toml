@@ -36,8 +36,8 @@ ring = "0.17.14"
 # QUIC Stack for Hysteria 2 & TUIC v5
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls"] }
 
-# WireGuard & AmneziaWG (Junk Packet Obfuscation)
-boringtun = "0.7.1"
+# WireGuard / AmneziaWG Rust integration is not implemented.
+# Do not link a tunnel dependency until the implementation is reviewed.
 
 # Cryptography & Hashing (Shadowsocks 2022 blake3 / aes-gcm)
 blake3 = "1.5"

@@ -209,4 +209,86 @@ void main() {
       await root.delete(recursive: true);
     }
   }, timeout: const Timeout(Duration(minutes: 3)));
+
+  test('matched single fastest selection benchmark', () async {
+    const count = 2000;
+    const repetitions = 7;
+    const calls = 100;
+    final root = await Directory.systemTemp.createTemp('bk_fastest_benchmark');
+    Hive.init(root.path);
+    final service = ConfigService(
+        keyStore: MemoryKeyStore(), logger: Logger(level: Level.off));
+    await service.initialize();
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService(),
+        logger: Logger(level: Level.off));
+    try {
+      await controller.initialize();
+      final profiles = List.generate(
+          count,
+          (i) => ConfigParser.parse(
+              'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp#Fixture$i')!);
+      controller.allConfigs.value = profiles;
+      // Unique but shuffled latencies avoid tie-order differences.
+      controller.testResults.value = {
+        for (var i = 0; i < count; i++)
+          profiles[i].getHash(): TestResult.success(
+              configHash: profiles[i].getHash(),
+              latencyMs: 1 + (i * 1979) % count),
+      };
+      List<Config> legacy() {
+        final working = controller.visibleConfigs
+            .where((c) => controller.testResults[c.getHash()]?.isWorking ?? false)
+            .toList()
+          ..sort((a, b) {
+            final aMs = controller.testResults[a.getHash()]?.latencyMs ?? 1 << 30;
+            final bMs = controller.testResults[b.getHash()]?.latencyMs ?? 1 << 30;
+            return aMs.compareTo(bMs);
+          });
+        return working.take(1).toList();
+      }
+
+      List<Config> current() => controller.getTopConfigs(limit: 1);
+      expect(legacy(), [profiles.first]);
+      expect(current(), legacy());
+      int measure(List<Config> Function() action) {
+        final watch = Stopwatch()..start();
+        Config? selected;
+        for (var i = 0; i < calls; i++) {
+          selected = action().single;
+        }
+        watch.stop();
+        expect(selected, profiles.first);
+        return watch.elapsedMicroseconds;
+      }
+
+      measure(legacy);
+      measure(current);
+      final before = <int>[], after = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          before.add(measure(legacy));
+          after.add(measure(current));
+        } else {
+          after.add(measure(current));
+          before.add(measure(legacy));
+        }
+      }
+      stdout.writeln('FASTEST_BENCHMARK ${jsonEncode({
+            'scope': 'host Flutter test, synthetic in-memory profiles',
+            'profiles': count,
+            'calls': calls,
+            'repetitions': repetitions,
+            'legacy_sort': stats(before),
+            'single_pass': stats(after),
+          })}');
+    } finally {
+      controller.onClose();
+      await Hive.close();
+      await root.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
 }

@@ -2,13 +2,14 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover,
-      [string]$ApkDirectory, [switch]$Performance, [string]$MetricsOutput,
+      [string]$ApkDirectory, [switch]$NonStreamingInstall, [switch]$Performance, [string]$MetricsOutput,
       [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$EngineApkSha256)
 $ErrorActionPreference = 'Stop'
 if ($Handover -and (!$DirectTun -or $Hold)) { throw 'Handover requires direct mode without Hold' }
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
 if ($AlreadyInstalled -and $ApkDirectory) { throw 'Choose installed packages or an explicit APK directory, not both' }
+if ($AlreadyInstalled -and $NonStreamingInstall) { throw 'Install mode requires APK installation' }
 if ($DirectTun -and !$AlreadyInstalled -and !$ApkDirectory) { throw 'Direct mode requires an explicit APK directory or verified installed packages' }
 if ($Performance -and (!$DirectTun -or $Hold -or $Handover -or !$MetricsOutput -or !$EngineApkSha256)) {
     throw 'Performance requires normal direct mode, a new metrics path and the expected engine APK hash'
@@ -47,10 +48,17 @@ try {
             if (!(Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing APK: $file" }
         }
         foreach ($file in $files) {
-            $installJob = Start-Job -ScriptBlock { param($exe,$serial,$apk)
-                & $exe -s $serial install -r $apk
+            $installJob = Start-Job -ScriptBlock { param($exe,$serial,$apk,$nonStreaming)
+                # ADB reports transfer progress on stderr even on success.
+                # Preserve both streams as text, but require exit code and
+                # the exact Success marker before accepting installation.
+                $ErrorActionPreference = 'Continue'
+                $installArgs = @('-s', $serial, 'install')
+                if ($nonStreaming) { $installArgs += '--no-streaming' }
+                $installArgs += @('-r', $apk)
+                & $exe @installArgs 2>&1 | ForEach-Object { $_.ToString() }
                 if ($LASTEXITCODE -ne 0) { throw 'APK installation transport failed' }
-            } -ArgumentList $adb,$Serial,$file
+            } -ArgumentList $adb,$Serial,$file,([bool]$NonStreamingInstall)
             try {
                 if (!(Wait-Job $installJob -Timeout 120)) { throw 'APK installation deadline exceeded' }
                 $result = @(Receive-Job $installJob)

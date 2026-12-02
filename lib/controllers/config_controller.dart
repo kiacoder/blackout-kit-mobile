@@ -674,7 +674,25 @@ class ConfigController extends GetxController {
     // banner and the speed test, so reading the raw list surfaced configs from
     // disabled or untrusted repositories - the exact isolation the source
     // toggles are supposed to provide.
-    final working = visibleConfigs
+    final visible = visibleConfigs;
+    if (limit == 1) {
+      // The benchmark banner only needs the minimum. Do not allocate and sort
+      // the entire working library on every reactive result update.
+      Config? fastest;
+      int? fastestMs;
+      for (final config in visible) {
+        final result = testResults[config.getHash()];
+        if (result?.isWorking != true) continue;
+        final latency = result!.latencyMs ?? (1 << 30);
+        if (fastestMs == null || latency < fastestMs) {
+          fastest = config;
+          fastestMs = latency;
+        }
+      }
+      // Equal latency retains the first visible profile.
+      return fastest == null ? [] : [fastest];
+    }
+    final working = visible
         .where((c) => testResults[c.getHash()]?.isWorking ?? false)
         .toList()
       ..sort((a, b) {

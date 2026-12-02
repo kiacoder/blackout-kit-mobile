@@ -8,7 +8,11 @@ The private v1.20.0 development build has measured host library improvements:
 source filtering (20 changes on 2,000 profiles) 110.289 ms to 9.193 ms;
 1,000 queued individual writes 102.990 ms to 19.155 ms with batching;
 200 repeated unchanged Home statistics reads 1,375.537 ms to 0.044 ms.
-These are matched synthetic host medians, not Android rendering or device throughput.
+The single-fastest-profile lookup (100 selections across 2,000 working profiles,
+7 alternating repetitions) improved from 93.117 ms to 2.606 ms median
+by replacing a full sort with a single pass. Equal latency retains the first
+visible profile. These are matched synthetic host medians, not Android
+rendering or device throughput.
 The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
 (139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
 no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark

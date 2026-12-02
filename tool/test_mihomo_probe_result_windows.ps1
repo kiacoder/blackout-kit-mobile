@@ -53,6 +53,9 @@ try {
 
 Assert-MihomoInstallResult @('Performing Streamed Install', 'Success')
 $count++
+Assert-MihomoInstallResult @('fixture.apk: 1 file pushed, 0 skipped. 10.3 MB/s', 'Success')
+$count++
+Expect-Refusal { Assert-MihomoInstallResult @('fixture.apk: 1 file pushed, 0 skipped. 10.3 MB/s') }
 Expect-Refusal { Assert-MihomoInstallResult @('Performing Streamed Install') }
 Expect-Refusal { Assert-MihomoInstallResult @('Success', 'Failure [INSTALL_FAILED]') }
 Expect-Refusal { Assert-MihomoInstallResult @('Success', 'Success') }

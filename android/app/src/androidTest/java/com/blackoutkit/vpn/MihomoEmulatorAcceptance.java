@@ -296,6 +296,73 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         android.util.Log.i("MihomoAcceptance", "MIHOMO_IPV6_PAYLOAD_PASS");
     }
 
+    static final class PerformanceFailure extends AssertionError {
+        final String stage;
+        PerformanceFailure(String stage) {
+            super(stage);
+            this.stage = stage;
+        }
+    }
+
+    private static void requirePerformance(boolean ok, String stage) {
+        if (!ok) throw new PerformanceFailure(stage);
+    }
+
+    // Fixed 1 MiB synthetic echo, three matched repeats. The direct baseline
+    // uses the same local SOCKS fixture, not an external server.
+    static String performanceProbe(Context context, boolean tunneled) throws Exception {
+        ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
+        long networkDeadline = SystemClock.elapsedRealtime() + 8000;
+        boolean matched = false;
+        while (SystemClock.elapsedRealtime() < networkDeadline) {
+            Network active = cm.getActiveNetwork();
+            NetworkCapabilities caps = active == null ? null : cm.getNetworkCapabilities(active);
+            if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == tunneled) {
+                matched = true;
+                break;
+            }
+            SystemClock.sleep(100);
+        }
+        requirePerformance(matched, tunneled ? "vpn-network" : "direct-network");
+        byte[] chunk = new byte[16384];
+        for (int i = 0; i < chunk.length; i++) chunk[i] = (byte) i;
+        byte[] echoed = new byte[chunk.length];
+        StringBuilder report = new StringBuilder();
+        for (int run = 0; run < 3; run++) {
+            try (Socket socket = new Socket()) {
+                socket.setSoTimeout(5000);
+                socket.setTcpNoDelay(true);
+                long started = SystemClock.elapsedRealtimeNanos();
+                socket.connect(new InetSocketAddress(tunneled ? "192.0.2.80" : "10.0.2.2",
+                        tunneled ? 41006 : 11940), 5000);
+                DataInputStream input = new DataInputStream(socket.getInputStream());
+                java.io.OutputStream output = socket.getOutputStream();
+                if (!tunneled) {
+                    output.write(new byte[] {5, 1, 0});
+                    requirePerformance(input.readUnsignedByte() == 5 && input.readUnsignedByte() == 0, "socks-auth");
+                    output.write(new byte[] {5, 1, 0, 1, (byte)192, 0, 2, 80,
+                            (byte)(41006 >> 8), (byte)41006});
+                    byte[] response = new byte[10];
+                    input.readFully(response);
+                    requirePerformance(response[0] == 5 && response[1] == 0 && response[3] == 1, "socks-connect");
+                }
+                long ready = SystemClock.elapsedRealtimeNanos();
+                for (int i = 0; i < 64; i++) {
+                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < 15000000000L, "echo-deadline");
+                    output.write(chunk);
+                    input.readFully(echoed);
+                    requirePerformance(Arrays.equals(chunk, echoed), "echo-integrity");
+                }
+                long end = SystemClock.elapsedRealtimeNanos();
+                report.append("MIHOMO_PERF_SAMPLE mode=")
+                        .append(tunneled ? "tunnel" : "direct")
+                        .append(" bytes=1048576 connect_ns=").append(ready - started)
+                        .append(" echo_ns=").append(end - ready).append('\n');
+            }
+        }
+        return report.toString();
+    }
+
     private static void payloads() throws Exception {
         payloads("192.0.2.80", "192.0.2.53");
     }

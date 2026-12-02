@@ -114,3 +114,28 @@ class FixtureTransportTests(unittest.TestCase):
         with contextlib.redirect_stdout(output):
             Client(sock, ("127.0.0.1", 12345), None)
         self.assertEqual(output.getvalue().strip(), "FIXTURE_TCP_TIMEOUT")
+
+    def test_bulk_echo_is_exact_and_bounded(self):
+        endpoint = self.start_server(TCP, Client)
+        chunk = bytes(range(256)) * 64
+        with socket.create_connection(endpoint, timeout=2) as sock:
+            sock.sendall(b"\x05\x01\x00")
+            self.assertEqual(exact(sock, 2), b"\x05\x00")
+            sock.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ECHO)
+                         + struct.pack("!H", 41006))
+            self.assertEqual(exact(sock, 10)[:4], b"\x05\x00\x00\x01")
+            for _ in range(64):
+                sock.sendall(chunk)
+                self.assertEqual(exact(sock, len(chunk)), chunk)
+            self.assertEqual(sock.recv(1), b"")
+
+    def test_bulk_echo_refuses_wrong_synthetic_data(self):
+        endpoint = self.start_server(TCP, Client)
+        with socket.create_connection(endpoint, timeout=2) as sock:
+            sock.sendall(b"\x05\x01\x00")
+            self.assertEqual(exact(sock, 2), b"\x05\x00")
+            sock.sendall(b"\x05\x01\x00\x01" + socket.inet_aton(ECHO)
+                         + struct.pack("!H", 41006))
+            self.assertEqual(exact(sock, 10)[:4], b"\x05\x00\x00\x01")
+            sock.sendall(bytes(16384))
+            self.assertEqual(sock.recv(1), b"")

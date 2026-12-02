@@ -49,6 +49,13 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
+            if ("mihomo-perf-direct".equals(mode) || "mihomo-perf-tunnel".equals(mode)) {
+                phase = "mihomo-performance";
+                result.putString("stream", "\n" + MihomoEmulatorAcceptance.performanceProbe(
+                        getTargetContext(), "mihomo-perf-tunnel".equals(mode)) + "MIHOMO_PERF_PASS\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("mihomo-probe".equals(mode) || "mihomo-direct-probe".equals(mode)) {
                 phase = "mihomo-probe";
                 MihomoEmulatorAcceptance.probe(getTargetContext(), "mihomo-direct-probe".equals(mode));
@@ -62,8 +69,10 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                     + (fixture != null ? "OPENVPN_ANDROID_TRAFFIC_PASS\n" : ""));
             finish(Activity.RESULT_OK, result);
         } catch (Exception | LinkageError | AssertionError failure) {
+            String detail = failure instanceof MihomoEmulatorAcceptance.PerformanceFailure
+                    ? " stage=" + ((MihomoEmulatorAcceptance.PerformanceFailure) failure).stage : "";
             result.putString("stream", "\nOPENVPN_CANDIDATE_FAIL phase=" + phase
-                    + " type=" + failure.getClass().getSimpleName() + "\n");
+                    + " type=" + failure.getClass().getSimpleName() + detail + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
     }

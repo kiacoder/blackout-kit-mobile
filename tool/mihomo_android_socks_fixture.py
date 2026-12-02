@@ -55,6 +55,16 @@ class Client(socketserver.BaseRequestHandler):
                 if payload == b"mihomo-android-fixture-echo":
                     sock.sendall(payload)
                     print("TCP6_FIXTURE_PASS" if ip == ECHO6 else "TCP_FIXTURE_PASS", flush=True)
+            elif cmd == 1 and ip in (ECHO, ECHO6) and port == 41006:
+                # Fixed, bounded synthetic echo workload. Never forward.
+                sock.sendall(b"\x05\x00\x00\x01" + bytes(6))
+                chunk = bytes(range(256)) * 64
+                for _ in range(64):
+                    if exact(sock, len(chunk)) != chunk:
+                        print("BULK_FIXTURE_MISMATCH", flush=True)
+                        return
+                    sock.sendall(chunk)
+                print("BULK_FIXTURE_PASS", flush=True)
             elif cmd == 3:
                 sock.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("10.0.2.2") + struct.pack("!H", PORT))
                 try:

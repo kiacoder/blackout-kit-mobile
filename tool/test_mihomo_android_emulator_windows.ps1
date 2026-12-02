@@ -2,13 +2,19 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover,
-      [string]$ApkDirectory)
+      [string]$ApkDirectory, [switch]$Performance, [string]$MetricsOutput,
+      [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$EngineApkSha256)
 $ErrorActionPreference = 'Stop'
 if ($Handover -and (!$DirectTun -or $Hold)) { throw 'Handover requires direct mode without Hold' }
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
 if ($AlreadyInstalled -and $ApkDirectory) { throw 'Choose installed packages or an explicit APK directory, not both' }
 if ($DirectTun -and !$AlreadyInstalled -and !$ApkDirectory) { throw 'Direct mode requires an explicit APK directory or verified installed packages' }
+if ($Performance -and (!$DirectTun -or $Hold -or $Handover -or !$MetricsOutput -or !$EngineApkSha256)) {
+    throw 'Performance requires normal direct mode, a new metrics path and the expected engine APK hash'
+}
+if (!$Performance -and ($MetricsOutput -or $EngineApkSha256)) { throw 'Metrics options require Performance' }
+if ($Performance -and (Test-Path -LiteralPath $MetricsOutput)) { throw 'Metrics output already exists' }
 $root = Split-Path -Parent $PSScriptRoot
 $sdk = Join-Path $env:LOCALAPPDATA 'Android\Sdk'
 $adb = Join-Path $sdk 'platform-tools\adb.exe'
@@ -64,6 +70,24 @@ try {
         $result
         if (($result -join "`n") -notmatch 'MIHOMO_SENTINEL_PASS') { throw "Sentinel failed: $mode" }
     }
+    function Invoke-PerformanceProbe([string]$mode) {
+        $perfJob = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
+            & $exe -s $serial shell am instrument -w -e mode $mode $runner
+        } -ArgumentList $adb,$Serial,$probeRunner,$mode
+        try {
+            if (!(Wait-Job $perfJob -Timeout 65)) { throw 'Synthetic performance deadline exceeded' }
+            $output = Receive-Job $perfJob
+            $output
+            if (($output -join "`n") -notmatch 'MIHOMO_PERF_PASS' -or
+                @($output | Where-Object { $_ -match '^MIHOMO_PERF_SAMPLE ' }).Count -ne 3) {
+                throw 'Performance probe incomplete'
+            }
+        } finally {
+            Stop-Job $perfJob -ErrorAction SilentlyContinue
+            Remove-Job $perfJob -Force
+        }
+    }
+    if ($Performance) { Invoke-PerformanceProbe 'mihomo-perf-direct' }
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $runner = "$engine.test/com.blackoutkit.vpn.MihomoEmulatorAcceptance"
     $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } else { 'normal' }
@@ -82,6 +106,18 @@ try {
     $result = & $adb -s $Serial shell am instrument -w -e mode $mode "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     $result
     if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') { & docker logs $name; throw 'Probe failed' }
+    if ($Performance) {
+        Invoke-PerformanceProbe 'mihomo-perf-tunnel'
+        # Sample the established but otherwise idle connection after the workload.
+        $metrics = & python (Join-Path $root 'tool\device_metrics.py') --adb $adb --serial $Serial --package $engine --disposable-emulator --uid-processes --expected-apk-sha256 $EngineApkSha256 --scenario connected --samples 3 --interval 5
+        if ($LASTEXITCODE -ne 0) { throw 'UID metrics collection failed' }
+        $report = ($metrics -join "`n") | ConvertFrom-Json
+        if (@($report.samples | Where-Object { $_.inventory_stable -and $_.process_count -ge 2 -and $null -ne $_.pss_kib }).Count -ne 3) {
+            throw 'Full connected PSS inventory was not established'
+        }
+        $metrics | Set-Content -LiteralPath $MetricsOutput -Encoding UTF8
+        Write-Output 'MIHOMO_CONNECTED_PSS_PASS'
+    }
     if ($Handover) {
         $wifi = (& $adb -s $Serial shell cmd wifi status) -join "`n"
         if ($wifi -notmatch 'Wifi is enabled' -or $wifi -notmatch 'AndroidWifi') {
@@ -154,11 +190,13 @@ try {
             throw "Upstream did not observe $marker at least $minimum times"
         }
     }
+    if ($Performance -and @($logs | Where-Object { $_ -eq 'BULK_FIXTURE_PASS' }).Count -ne 6) { throw 'Bulk upstream count mismatch' }
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }
     Write-Output 'MIHOMO_ANDROID_ACCEPTANCE_PASS'
 } finally {
     if ($restoreWifi) { & $adb -s $Serial shell svc wifi enable }
     & $adb -s $Serial shell am force-stop $engine
+    if ($Performance) { & $adb -s $Serial shell am force-stop $probe }
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
     if ($job) { Stop-Job $job -ErrorAction SilentlyContinue; Remove-Job $job -Force }
     if ($started) { & docker stop -t 2 $name | Out-Null }

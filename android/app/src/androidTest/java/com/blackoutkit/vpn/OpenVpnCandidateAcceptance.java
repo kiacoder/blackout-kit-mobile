@@ -70,7 +70,8 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
             finish(Activity.RESULT_OK, result);
         } catch (Exception | LinkageError | AssertionError failure) {
             String detail = failure instanceof MihomoEmulatorAcceptance.PerformanceFailure
-                    ? " stage=" + ((MihomoEmulatorAcceptance.PerformanceFailure) failure).stage : "";
+                    ? " stage=" + ((MihomoEmulatorAcceptance.PerformanceFailure) failure).stage
+                    : MihomoEmulatorAcceptance.payloadFailureDetail(failure);
             result.putString("stream", "\nOPENVPN_CANDIDATE_FAIL phase=" + phase
                     + " type=" + failure.getClass().getSimpleName() + detail + "\n");
             finish(Activity.RESULT_CANCELED, result);

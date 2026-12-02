@@ -67,7 +67,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             finish(Activity.RESULT_OK, result);
         } catch (Exception | LinkageError | AssertionError failure) {
             result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_FAIL phase=" + phase
-                + " type=" + failure.getClass().getSimpleName() + "\n");
+                + " type=" + failure.getClass().getSimpleName()
+                + payloadFailureDetail(failure) + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
     }
@@ -375,25 +376,64 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
 
     private static void payloads(String target, String resolver) throws Exception {
         byte[] payload = "mihomo-android-fixture-echo".getBytes(StandardCharsets.US_ASCII);
-        try (Socket socket = new Socket()) {
-            socket.connect(new InetSocketAddress(target, 41004), 5000);
-            socket.setSoTimeout(5000);
-            socket.getOutputStream().write(payload);
-            byte[] returned = new byte[payload.length];
-            new DataInputStream(socket.getInputStream()).readFully(returned);
-            require(Arrays.equals(payload, returned));
+        String family = target.indexOf(':') >= 0 ? "ipv6" : "ipv4";
+        String stage = family + "-tcp-connect";
+        try {
+            try (Socket socket = new Socket()) {
+                socket.connect(new InetSocketAddress(target, 41004), 5000);
+                stage = family + "-tcp-echo";
+                socket.setSoTimeout(5000);
+                socket.getOutputStream().write(payload);
+                byte[] returned = new byte[payload.length];
+                new DataInputStream(socket.getInputStream()).readFully(returned);
+                require(Arrays.equals(payload, returned));
+            }
+            stage = family + "-udp-echo";
+            try (DatagramSocket socket = new DatagramSocket()) {
+                socket.connect(InetAddress.getByName(target), 41002);
+                socket.setSoTimeout(5000);
+                socket.send(new DatagramPacket(payload, payload.length));
+                DatagramPacket reply = new DatagramPacket(new byte[128], 128);
+                socket.receive(reply);
+                require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
+            }
+            // Verify both record types, separately from the DNS transport family.
+            stage = family + "-dns-a";
+            dnsPayload(resolver, 1, "192.0.2.80");
+            stage = family + "-dns-aaaa";
+            dnsPayload(resolver, 28, "2001:db8::80");
+        } catch (Exception | AssertionError failure) {
+            throw new PayloadFailure(stage, failure);
         }
-        try (DatagramSocket socket = new DatagramSocket()) {
-            socket.connect(InetAddress.getByName(target), 41002);
-            socket.setSoTimeout(5000);
-            socket.send(new DatagramPacket(payload, payload.length));
-            DatagramPacket reply = new DatagramPacket(new byte[128], 128);
-            socket.receive(reply);
-            require(Arrays.equals(payload, Arrays.copyOf(reply.getData(), reply.getLength())));
+    }
+
+    private static final class PayloadFailure extends AssertionError {
+        final String stage;
+        final String category;
+        final int errno;
+
+        PayloadFailure(String stage, Throwable cause) {
+            super(stage, cause);
+            this.stage = stage;
+            this.category = cause.getClass().getSimpleName();
+            int found = -1;
+            Throwable current = cause;
+            // Do not export arbitrary exception text or endpoint details.
+            for (int i = 0; i < 8 && current != null; i++, current = current.getCause()) {
+                if (current instanceof android.system.ErrnoException) {
+                    found = ((android.system.ErrnoException) current).errno;
+                    break;
+                }
+            }
+            this.errno = found;
         }
-        // Verify both record types, separately from the DNS transport family.
-        dnsPayload(resolver, 1, "192.0.2.80");
-        dnsPayload(resolver, 28, "2001:db8::80");
+    }
+
+    static String payloadFailureDetail(Throwable failure) {
+        if (!(failure instanceof PayloadFailure)) return "";
+        PayloadFailure detail = (PayloadFailure) failure;
+        return " stage=" + detail.stage + " category=" + detail.category
+                + " errno=" + detail.errno;
     }
 
     private static void dnsPayload(String resolver, int type, String expected) throws Exception {

@@ -1,0 +1,75 @@
+import copy
+import unittest
+
+from tool.mihomo_performance_report import PROTOCOLS, summarize_run
+
+HASH = "a" * 64
+
+
+def fixture():
+    lines = []
+    for mode in ("direct", "tunnel"):
+        lines += [f"MIHOMO_PERF_SAMPLE mode={mode} bytes=1048576 "
+                  "connect_ns=100000000 echo_ns=1000000000"] * 3
+        lines += ["MIHOMO_PERF_PASS", "INSTRUMENTATION_CODE: -1"]
+        if mode == "direct":
+            lines += ["MIHOMO_ANDROID_PROBE_PASS", "INSTRUMENTATION_CODE: -1"]
+    lines += ["MIHOMO_ANDROID_SERVICE_PASS", "INSTRUMENTATION_CODE: -1"]
+    lines += ["BULK_FIXTURE_PASS"] * 6
+    for protocol in PROTOCOLS:
+        lines += [f"{protocol}_FIXTURE_PASS"] * 2
+    lines += ["MIHOMO_CONNECTED_PSS_PASS", "MIHOMO_ANDROID_ACCEPTANCE_PASS"]
+    resources = {
+        "installed_apk_sha256": HASH, "scenario": "connected",
+        "package": "com.blackoutkit.vpn.mihomotest", "device_abi": "x86_64",
+        "scope": "visible user-0 app UID processes; stable inventory required",
+        "samples": [{"inventory_stable": True, "process_count": 2,
+                     "pss_kib": value, "cpu_percent": 1.5}
+                    for value in (100, 120, 110)],
+    }
+    return lines, resources
+
+
+class MihomoPerformanceReportTests(unittest.TestCase):
+    def test_exact_accepted_inventory(self):
+        lines, resources = fixture()
+        result = summarize_run("\n".join(lines), resources, HASH)
+        self.assertAlmostEqual(result["measurements"]["direct"]["median_echo_payload_mbps"], 8.388608)
+        self.assertEqual(result["connected_pss_kib"]["median"], 110)
+        self.assertEqual(result["connected_cpu_percent"]["median"], 1.5)
+
+    def test_missing_cpu_is_unknown(self):
+        lines, resources = fixture()
+        resources["samples"][0]["cpu_percent"] = None
+        result = summarize_run("\n".join(lines), resources, HASH)
+        self.assertIsNone(result["connected_cpu_percent"]["median"])
+
+    def test_reject_incomplete_failed_or_duplicate_logs(self):
+        lines, resources = fixture()
+        for invalid in (
+            lines[:-1], lines + ["MIHOMO_ANDROID_ACCEPTANCE_PASS"],
+            lines + ["INSTRUMENTATION_CODE: 0"],
+            lines + ["INSTRUMENTATION_RESULT: shortMsg=Process crashed."],
+            lines + ["Cleanup incomplete: fixture"],
+            lines + ["BULK_FIXTURE_MISMATCH"],
+            lines[1:], lines + [lines[0]],
+            lines[3:5] + lines[:3] + lines[5:],
+            [line for line in lines if line != "TCP6_FIXTURE_PASS"],
+        ):
+            with self.subTest(invalid=invalid[-1]), self.assertRaises(ValueError):
+                summarize_run("\n".join(invalid), resources, HASH)
+
+    def test_reject_wrong_identity_and_partial_memory(self):
+        lines, resources = fixture()
+        for key, value in (("installed_apk_sha256", "b" * 64), ("scenario", "idle"),
+                           ("device_abi", "arm64-v8a")):
+            invalid = copy.deepcopy(resources)
+            invalid[key] = value
+            with self.assertRaises(ValueError):
+                summarize_run("\n".join(lines), invalid, HASH)
+        for key, value in (("inventory_stable", False), ("process_count", 1),
+                           ("pss_kib", None), ("cpu_percent", float("nan"))):
+            invalid = copy.deepcopy(resources)
+            invalid["samples"][0][key] = value
+            with self.assertRaises(ValueError):
+                summarize_run("\n".join(lines), invalid, HASH)

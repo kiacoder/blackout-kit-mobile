@@ -29,7 +29,9 @@ no numerical phone measurements were recorded. The raw-output emulator retry acc
 failed its own-UID payload check. A subsequent diagnostic non-performance
 run with byte-identical native libraries passed own-UID and independent-UID
 IPv4/IPv6 payloads, socket protection and teardown. The original socket
-failure remains unexplained. The matched Mihomo tunnel benchmark
+failure remains unexplained. A matched retry on the same diagnostic APK
+failed before tunnel startup: Android reported LOW_MEMORY (exit reason 3)
+for the direct probe under a 4 GB guest. The matched Mihomo tunnel benchmark
 remains unaccepted, and measured CPU, PSS, thermal, battery, startup and all-engine
 throughput gates remain open. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
 

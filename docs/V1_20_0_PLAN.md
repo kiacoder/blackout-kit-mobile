@@ -19,7 +19,7 @@ OpenVPN and Mihomo first. Track evidence in [engine acceptance](OPENVPN_MIHOMO_A
 
 | Phase | Deliverables | Required acceptance | State |
 | --- | --- | --- | --- |
-| 0 | Freeze baseline, version, evidence ledger and agent documentation | Draft PR; version source; truthful published/development distinction | Started |
+| 0 | Freeze baseline, version, evidence ledger and agent documentation | Draft PR; version source; truthful published/development distinction | Complete — [verified baseline acceptance](BASELINE_ACCEPTANCE.md), 2026-12-02 |
 | 1 | Audit every tracked Markdown/README, links, source claims and historical notes | [Per-file inventory](DOCUMENTATION_AUDIT.md); reconcile claims with code and immutable CI; archive notices; no fake testimonials or SEO claims | Open |
 | 2 | Storage and Android security | Authenticated vault migration, wrong-key/interruption/restore tests, minSdk support decision and device matrix, fresh signed APK static scans | Open |
 | 3 | Dependency and supply-chain remediation | Resolve lockfiles; review Dart, Gradle, Rust, Go, iOS, actions and vendored binaries; no unresolved actionable alerts; artifact provenance and license notices | Open |

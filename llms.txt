@@ -13,7 +13,12 @@
 - [Testing](https://github.com/kiacoder/blackout-kit-mobile/blob/main/TESTING.md)
 - [License](https://github.com/kiacoder/blackout-kit-mobile/blob/main/LICENSE)
 
-## Limitations at baseline
+## Private development status (2026-12-02)
+
+- Draft [PR #29](https://github.com/kiacoder/blackout-kit-mobile/pull/29) is not a published release. Private OpenVPN and Mihomo direct-TUN test builds have controlled runtime evidence and a general successful Redmi 13 report, not a complete protocol/device matrix.
+- [Development baseline and evidence](https://github.com/kiacoder/blackout-kit-mobile/blob/release/v1.20.0-blackout-expansion/docs/BASELINE_ACCEPTANCE.md). The published v1.19.4 capabilities remain separate.
+
+## Limitations at published baseline
 
 - Android ships Xray and sing-box paths; real-device evidence is not equivalent across all protocols.
 - Native WireGuard/AmneziaWG, Mihomo and independent Rust core are experimental. OpenVPN is configuration-only.

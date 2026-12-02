@@ -17,8 +17,7 @@ candidate with OpenVPN and Mihomo direct TUN, not enabled in the public release.
   pinned-engine and size-budget checks.
 - Hosted Android narrow source compilation initially failed after the push
   because its explicit source list omitted MihomoJsonEncoding. Fixed in
-  `c3ad504`; both subsequent native host jobs passed. Factory checks passed;
-  iOS was still pending at review.
+  `c3ad504`; both subsequent native host jobs, factory checks and unsigned iOS build passed. Fresh local checks at `f5f1198`: Flutter 724/724, Android JVM 141/141. `2db536a` expanded stacked-PR triggers to include full tests, quality, supply-chain and Rust/native build gates; these expanded hosted results are not yet all confirmed.
 - Authenticated v3 vault remains experimental; production migration, fresh
   hash-bound scans, external audit, complete native device matrix and
   independent reproducibility remain release gates.

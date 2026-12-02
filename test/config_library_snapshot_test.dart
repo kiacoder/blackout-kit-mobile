@@ -211,4 +211,49 @@ void main() {
     }
   });
 
+
+  test('source status updates preserve caches but policy changes invalidate them',
+      () async {
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService());
+    await controller.initialize();
+    try {
+      final a = fixture(1), b = fixture(2);
+      controller.allConfigs.value = [a, b];
+      controller.sources.value = [
+        const ConfigSource(id: 's1', name: 'Feed', owner: 'fixture', repo: 'one'),
+      ];
+      controller.sourceIdsByHash[a.getHash()] = {'s1'};
+      controller.searchQuery.value = 'feed';
+      final visible = controller.visibleConfigs;
+      final filtered = controller.getFilteredConfigs();
+      final ranked = controller.getBenchmarkConfigs();
+      expect(filtered, [a]);
+      controller.visibleConfigLimit.value = 100;
+      controller.sources[0] = controller.sources[0].copyWith(
+          lastFetched: DateTime.utc(2026), configCount: 20, error: 'synthetic');
+      expect(identical(controller.visibleConfigs, visible), isTrue);
+      expect(identical(controller.getFilteredConfigs(), filtered), isTrue);
+      expect(identical(controller.getBenchmarkConfigs(), ranked), isTrue);
+      expect(controller.visibleConfigLimit.value, 100);
+      expect(controller.sources.single.error, 'synthetic');
+      controller.sources[0] = controller.sources[0].copyWith(
+          name: 'Renamed', clearError: true);
+      expect(controller.getFilteredConfigs(), isEmpty);
+      controller.searchQuery.value = 'renamed';
+      expect(controller.getFilteredConfigs(), [a]);
+      controller.sources[0] = controller.sources[0].copyWith(isEnabled: false);
+      expect(controller.visibleConfigs, [b]);
+      expect(controller.getFilteredConfigs(), isEmpty);
+      controller.sources[0] = controller.sources[0].copyWith(isEnabled: true);
+      expect(controller.getFilteredConfigs(), [a]);
+      controller.sources.clear();
+      expect(controller.visibleConfigs, [b]);
+    } finally {
+      controller.onClose();
+    }
+  });
+
 }

@@ -31,6 +31,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     private String mode;
     private String phase = "load";
     private String lifecycleCycles;
+    private int lifecycleCycle;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -76,6 +77,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 StringBuilder report = new StringBuilder("\n");
                 int cycles = LifecycleTiming.cycles(lifecycleCycles);
                 for (int i = 1; i <= cycles; i++) {
+                    lifecycleCycle = i;
                     LifecycleTiming timing = new LifecycleTiming();
                     trafficContract(timing);
                     report.append(timing.sample("openvpn", i));
@@ -93,7 +95,8 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                     ? " stage=" + ((MihomoEmulatorAcceptance.PerformanceFailure) failure).stage
                     : MihomoEmulatorAcceptance.payloadFailureDetail(failure);
             result.putString("stream", "\nOPENVPN_CANDIDATE_FAIL phase=" + phase
-                    + " type=" + failure.getClass().getSimpleName() + detail + "\n");
+                    + " type=" + failure.getClass().getSimpleName() + detail
+                    + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
     }

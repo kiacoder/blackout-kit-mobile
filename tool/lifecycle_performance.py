@@ -54,6 +54,33 @@ def parse_block(raw, engine, cycles):
     return rows
 
 
+# Failure evidence deliberately excludes raw logs, addresses and profile text.
+FAILURE = re.compile(
+    r"(?:OPENVPN_CANDIDATE_FAIL|MIHOMO_ANDROID_SERVICE_FAIL) phase=[a-z0-9-]{1,48}"
+    r" type=[A-Za-z0-9]{1,48}(?: stage=[a-z0-9-]{1,48}"
+    r" category=[A-Za-z0-9]{1,48} errno=(?:-1|[0-9]{1,3}))?"
+    r"(?: cycle=([1-9][0-9]{0,2}))?"
+)
+FIXTURE_COUNTERS = tuple(f"{name}_FIXTURE_PASS" for name in PROTOCOLS) + (
+    "FIXTURE_TCP_EOF", "FIXTURE_TCP_TIMEOUT", "FIXTURE_TCP_IO_ERROR",
+    "FIXTURE_TARGET_REFUSED", "FIXTURE_INVALID_HEADER",
+    "FIXTURE_ADDRESS_TYPE_REFUSED", "FIXTURE_AUTH_REFUSED",
+    "FIXTURE_UDP_ASSOC_IDLE", "DIRECT_SENTINEL_PASS",
+)
+
+
+def failure_diagnostics(raw, fixture, cycles):
+    failures = [match for line in raw.splitlines() if (match := FAILURE.fullmatch(line.strip()))]
+    detail = None
+    if len(failures) == 1 and (failures[0][1] is None or int(failures[0][1]) <= cycles):
+        detail = failures[0][0]
+    lines = fixture.splitlines() if fixture is not None else None
+    return {"failure": detail, "fixture_counts": (
+        {marker: lines.count(marker) for marker in FIXTURE_COUNTERS} if lines is not None else None
+    )}
+
+
+
 def summary(rows, mode):
     if mode not in ("cold", "warm") or not 1 <= len(rows) <= 100:
         raise ValueError("Invalid lifecycle run")
@@ -190,10 +217,13 @@ def execute(args):
                 try:
                     batch = parse_block(raw, args.engine, cycles)
                 except ValueError:
-                    # Only fixed diagnostic metadata; no profile strings or logs.
-                    for line in raw.splitlines():
-                        if re.fullmatch(r"(?:OPENVPN_CANDIDATE_FAIL|MIHOMO_ANDROID_SERVICE_FAIL) phase=[a-z0-9-]{1,48} type=[A-Za-z0-9]{1,48}(?: stage=[a-z0-9-]{1,48} category=[A-Za-z0-9]{1,48} errno=(?:-1|[0-9]{1,3}))?", line):
-                            print(line, flush=True)
+                    try:
+                        fixture = command("docker", "logs", name) if args.engine == "mihomo" else None
+                    except RuntimeError:
+                        fixture = None
+                    diagnostic = failure_diagnostics(raw, fixture, cycles)
+                    diagnostic["previous_completed_batches"] = len(rows)
+                    print("LIFECYCLE_FAILURE_DIAGNOSTICS " + json.dumps(diagnostic), flush=True)
                     raise
                 rows.extend(batch)
                 evidence.append(hashlib.sha256(raw.encode("utf-8")).hexdigest())

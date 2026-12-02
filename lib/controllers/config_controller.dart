@@ -91,6 +91,7 @@ class ConfigController extends GetxController {
   List<Config> _filteredCache = const [];
 
   int _visibilityEpoch = 0;
+  List<(String, String, bool)> _sourceVisibilityInputs = const [];
   int _cachedVisibilityEpoch = -1;
   List<Config> _visibleCache = const [];
   int _cachedSearchEpoch = -1;
@@ -107,6 +108,29 @@ class ConfigController extends GetxController {
     _searchTextByHash = const {};
     _cachedSearchEpoch = -1;
     _invalidateFilterCache();
+  }
+
+  List<(String, String, bool)> _captureSourceVisibilityInputs() =>
+      [for (final source in sources) (source.id, source.name, source.isEnabled)];
+
+  void _onSourcesChanged() {
+    // Refresh status, error, count and timestamps are UI metadata only.
+    // Compare the ordered input projection (including duplicate IDs) rather
+    // than a hash, so no collision can hide an ownership-policy change.
+    final next = _captureSourceVisibilityInputs();
+    final prior = _sourceVisibilityInputs;
+    if (next.length == prior.length) {
+      var same = true;
+      for (var i = 0; i < next.length; i++) {
+        if (next[i] != prior[i]) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return;
+    }
+    _sourceVisibilityInputs = next;
+    _invalidateVisibility();
   }
 
   Future<void>? _initFuture;
@@ -208,6 +232,7 @@ class ConfigController extends GetxController {
       worker.dispose();
     }
     _filterWorkers.clear();
+    _sourceVisibilityInputs = const [];
     _searchTextByHash = const {};
     _cachedSearchEpoch = -1;
     // Best-effort asynchronous drain; abrupt OS termination is not a flush.
@@ -267,7 +292,8 @@ class ConfigController extends GetxController {
     // source replaces the list without touching allConfigs - so the cached
     // filter result kept showing a disabled repository's configs until some
     // unrelated change happened to invalidate it.
-    _filterWorkers.add(ever(sources, (_) => _invalidateVisibility()));
+    _sourceVisibilityInputs = _captureSourceVisibilityInputs();
+    _filterWorkers.add(ever(sources, (_) => _onSourcesChanged()));
     _filterWorkers.add(ever(sourceIdByHash, (_) => _invalidateVisibility()));
     _filterWorkers.add(ever(sourceIdsByHash, (_) => _invalidateVisibility()));
     _filterWorkers.add(ever(savedAtByHash, (_) => _invalidateFilterCache()));

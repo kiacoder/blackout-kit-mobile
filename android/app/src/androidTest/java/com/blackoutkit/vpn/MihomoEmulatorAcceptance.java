@@ -44,6 +44,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     private boolean performanceTest;
     private boolean lifecycleTest;
     private String lifecycleCycles;
+    private int lifecycleCycle;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -70,6 +71,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 int cycles = LifecycleTiming.cycles(lifecycleCycles);
                 for (int i = 1; i <= cycles; i++) {
                     phase = "lifecycle";
+                    lifecycleCycle = i;
                     LifecycleTiming timing = new LifecycleTiming();
                     serve(timing);
                     report.append(timing.sample("mihomo", i));
@@ -83,7 +85,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         } catch (Exception | LinkageError | AssertionError failure) {
             result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_FAIL phase=" + phase
                 + " type=" + failure.getClass().getSimpleName()
-                + payloadFailureDetail(failure) + "\n");
+                + payloadFailureDetail(failure)
+                + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n");
             finish(Activity.RESULT_CANCELED, result);
         }
     }

@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -69,3 +69,18 @@ class LifecyclePerformanceTest(unittest.TestCase):
             with patch("tool.lifecycle_performance.read") as reader, self.assertRaises(ValueError):
                 execute(args)
             reader.assert_not_called()
+
+    def test_failure_diagnostics_are_bounded_and_do_not_leak_raw_logs(self):
+        line = ("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads type=PayloadFailure"
+                " stage=ipv4-tcp-read category=SocketException errno=-1 cycle=7")
+        fixture = "TCP_FIXTURE_PASS" + chr(10) + "FIXTURE_TCP_EOF" + chr(10) + "secret"
+        result = failure_diagnostics(line, fixture, 31)
+        self.assertEqual(result["failure"], line)
+        self.assertEqual(result["fixture_counts"]["TCP_FIXTURE_PASS"], 1)
+        self.assertEqual(result["fixture_counts"]["FIXTURE_TCP_EOF"], 1)
+        self.assertNotIn("secret", json.dumps(result))
+        self.assertIsNone(failure_diagnostics(line, fixture, 3)["failure"])
+        self.assertIsNone(failure_diagnostics(line + chr(10) + line, fixture, 31)["failure"])
+        self.assertIsNone(failure_diagnostics(line + " secret", fixture, 31)["failure"])
+
+        self.assertIsNone(failure_diagnostics(line, None, 31)["fixture_counts"])

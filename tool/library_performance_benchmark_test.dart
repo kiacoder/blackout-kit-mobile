@@ -527,4 +527,74 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+
+  test('matched metadata refresh cache preservation', () async {
+    const count = 2000, calls = 30, repetitions = 7;
+    final root = await Directory.systemTemp.createTemp('bk_metadata_benchmark');
+    Hive.init(root.path);
+    final service = ConfigService(
+        keyStore: MemoryKeyStore(), logger: Logger(level: Level.off));
+    await service.initialize();
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService(),
+        logger: Logger(level: Level.off));
+    try {
+      await controller.initialize();
+      final profiles = List.generate(count, (i) => ConfigParser.parse(
+          'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp#Fixture$i')!);
+      controller.allConfigs.value = profiles;
+      controller.sources.value = [
+        const ConfigSource(id: 's1', name: 'Alpha Feed', owner: 'fixture', repo: 'one'),
+      ];
+      controller.sourceIdsByHash.value = {
+        for (final profile in profiles) profile.getHash(): {'s1'},
+      };
+      controller.searchQuery.value = 'alpha feed';
+      controller.sortBy.value = 'name';
+      final baseline = controller.getFilteredConfigs();
+      final replacement = List.of(profiles);
+      final updates = List.generate(calls, (i) =>
+          controller.sources.single.copyWith(configCount: i, lastFetched: DateTime.utc(2026, 1, 1, 0, i)));
+      int measure(bool forceInvalidation) {
+        final watch = Stopwatch()..start();
+        var rows = 0;
+        for (final update in updates) {
+          controller.sources[0] = update;
+          // Emulate old unconditional invalidation with the same profile
+          // instances and ownership, forcing all dependent caches to rebuild.
+          if (forceInvalidation) controller.allConfigs.value = List.of(replacement);
+          rows += controller.getFilteredConfigs().length;
+          rows += controller.getBenchmarkConfigs().length;
+        }
+        watch.stop();
+        expect(rows, calls * count * 2);
+        expect(controller.getFilteredConfigs(), baseline);
+        return watch.elapsedMicroseconds;
+      }
+      measure(true);
+      measure(false);
+      final before = <int>[], after = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          before.add(measure(true));
+          after.add(measure(false));
+        } else {
+          after.add(measure(false));
+          before.add(measure(true));
+        }
+      }
+      stdout.writeln('SOURCE_METADATA_BENCHMARK ${jsonEncode({
+        'scope': 'host, simulated unconditional invalidation vs projected metadata invalidation',
+        'profiles': count, 'updates': calls, 'repetitions': repetitions,
+        'forced_rebuild': stats(before), 'preserved_caches': stats(after),
+      })}');
+    } finally {
+      controller.onClose();
+      await Hive.close();
+      await root.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
 }

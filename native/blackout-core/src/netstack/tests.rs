@@ -448,3 +448,31 @@ async fn unsupported_outbound_resets_flows_instead_of_leaking() {
     );
     assert_eq!(harness.core.tcp_flow_count(), 0, "refused flow must retire");
 }
+
+#[tokio::test]
+async fn session_shutdown_joins_stalled_upstream_tasks() {
+    struct DropSignal(Option<tokio::sync::oneshot::Sender<()>>);
+    impl Drop for DropSignal {
+        fn drop(&mut self) {
+            if let Some(tx) = self.0.take() {
+                let _ = tx.send(());
+            }
+        }
+    }
+
+    let (egress, _receiver) = tokio::sync::mpsc::channel(16);
+    let mut core = NetstackCore::new(TcpOutbound::Direct, egress);
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (dropped_tx, mut dropped_rx) = tokio::sync::oneshot::channel();
+    core.pumps.spawn(async move {
+        let _owned = DropSignal(Some(dropped_tx));
+        let _ = started_tx.send(());
+        std::future::pending::<()>().await;
+    });
+    started_rx.await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(1), core.shutdown())
+        .await
+        .unwrap();
+    assert!(core.pumps.is_empty());
+    assert_eq!(dropped_rx.try_recv(), Ok(()));
+}

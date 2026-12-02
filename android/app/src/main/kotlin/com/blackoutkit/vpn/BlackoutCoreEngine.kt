@@ -92,7 +92,8 @@ object BlackoutCoreEngine {
 
     fun stop() {
         if (isLoaded) {
-            blackout_stop()
+            val result = blackout_stop()
+            check(result == 0) { "Native core shutdown is unconfirmed: code $result" }
         }
     }
 

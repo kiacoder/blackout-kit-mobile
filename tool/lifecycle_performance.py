@@ -1,0 +1,257 @@
+'''Opt-in, hash-bound lifecycle measurement for disposable Android emulators.'''
+import argparse
+import base64
+import hashlib
+import json
+import math
+import os
+import re
+import statistics
+import subprocess
+import tempfile
+import time
+import uuid
+from pathlib import Path
+
+from tool.device_metrics import read, verify_installed_apk, verify_package_uid, parse_uid_processes
+from tool.mihomo_performance_report import PROTOCOLS
+
+PACKAGES = {"mihomo": "com.blackoutkit.vpn.mihomotest", "openvpn": "com.blackoutkit.vpn.openvpntest"}
+RUNNERS = {"mihomo": "MihomoEmulatorAcceptance", "openvpn": "OpenVpnCandidateAcceptance"}
+SAMPLE = re.compile(
+    r"BLACKOUT_LIFECYCLE_SAMPLE engine=(mihomo|openvpn) cycle=([1-9][0-9]{0,2})"
+    r" ready_ns=([1-9][0-9]{0,14}) traffic_ns=([1-9][0-9]{0,14})"
+    r" stop_ns=([1-9][0-9]{0,14}) fd_before=([1-9][0-9]{0,5}) fd_after=([1-9][0-9]{0,5})"
+    r" threads_before=([1-9][0-9]{0,5}) threads_after=([1-9][0-9]{0,5})"
+)
+
+
+def parse_block(raw, engine, cycles):
+    lines = [line.strip() for line in raw.splitlines()]
+    if ([line for line in lines if line.startswith("INSTRUMENTATION_CODE:")] != ["INSTRUMENTATION_CODE: -1"]
+            or lines.count("BLACKOUT_LIFECYCLE_PASS") != 1
+            or any("shortMsg=" in line or "INSTRUMENTATION_FAILED" in line or "INSTRUMENTATION_ABORTED" in line
+                   or line.startswith(("OPENVPN_CANDIDATE_FAIL", "MIHOMO_ANDROID_SERVICE_FAIL")) for line in lines)):
+        raise ValueError("Lifecycle instrumentation did not pass")
+    marker = lines.index("BLACKOUT_LIFECYCLE_PASS")
+    if marker >= lines.index("INSTRUMENTATION_CODE: -1"):
+        raise ValueError("Lifecycle success marker out of order")
+    rows = []
+    for index, line in enumerate(lines):
+        if not line.startswith("BLACKOUT_LIFECYCLE_SAMPLE"):
+            continue
+        match = SAMPLE.fullmatch(line)
+        if not match or match[1] != engine or int(match[2]) != len(rows) + 1 or index >= marker:
+            raise ValueError("Lifecycle sample inventory invalid")
+        ready, traffic, stop, fd_before, fd_after, thread_before, thread_after = map(int, match.groups()[2:])
+        if not 0 < ready < traffic <= 120000000000 or not 0 < stop <= 20000000000:
+            raise ValueError("Lifecycle timing outside bounded scope")
+        rows.append(dict(ready_ns=ready, traffic_ns=traffic, stop_ns=stop,
+                         fd_before=fd_before, fd_after=fd_after,
+                         threads_before=thread_before, threads_after=thread_after))
+    if len(rows) != cycles:
+        raise ValueError("Incomplete lifecycle sample inventory")
+    return rows
+
+
+def summary(rows, mode):
+    if mode not in ("cold", "warm") or not 1 <= len(rows) <= 100:
+        raise ValueError("Invalid lifecycle run")
+    measured = rows if mode == "cold" else rows[1:]
+    result = {}
+    for key in ("ready_ns", "traffic_ns", "stop_ns"):
+        values = sorted(row[key] / 1e6 for row in measured)
+        result[key.removesuffix("_ns") + "_ms"] = {
+            "count": len(values),
+            "median": statistics.median(values) if values else None,
+            "p95_nearest_rank": values[math.ceil(0.95 * len(values)) - 1] if len(values) >= 30 else None,
+            "max": max(values) if values else None,
+        }
+    # Count trend is evidence for investigation, not a proof of leak freedom.
+    for field in ("fd", "threads"):
+        result[field] = {
+            "first_before": rows[0][field + "_before"],
+            "last_after": rows[-1][field + "_after"],
+            "max_after": max(row[field + "_after"] for row in rows),
+            "max_cycle_delta": max(row[field + "_after"] - row[field + "_before"] for row in rows),
+        }
+    return result
+
+
+def command(*args, timeout=30):
+    try:
+        completed = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    except (subprocess.SubprocessError, OSError):
+        raise RuntimeError("Lifecycle command unavailable or exceeded its deadline") from None
+    if completed.returncode:
+        # Never echo command arguments: fixture profile is passed as base64.
+        raise RuntimeError("Lifecycle command failed")
+    return completed.stdout
+
+
+def publish_report(path, report):
+    # Exclusive publication using a same-directory hard link after flushing.
+    # A failed write never creates an accepted destination.
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent,
+                                     prefix=".lifecycle-", suffix=".tmp", delete=False) as stream:
+        temporary = Path(stream.name)
+        try:
+            json.dump(report, stream, indent=2, allow_nan=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            stream.close()
+            temporary.unlink(missing_ok=True)
+            raise
+    try:
+        os.link(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def execute(args):
+    if (not args.disposable_emulator or not re.fullmatch(r"emulator-[0-9]+", args.serial)
+            or not 1 <= args.cycles <= 100
+            or not all(re.fullmatch(r"[a-fA-F0-9]{64}", digest)
+                       for digest in (args.engine_apk_sha256, args.test_apk_sha256))
+            or args.output.exists() or not args.output.parent.is_dir()):
+        raise ValueError("Require disposable emulator, exact APK hashes, 1-100 cycles and new report path")
+    adb, serial = args.adb, args.serial
+    package = PACKAGES[args.engine]
+    test_package = package + ".test"
+    engine_hash, test_hash = args.engine_apk_sha256.lower(), args.test_apk_sha256.lower()
+    if (read(adb, serial, "get-state").strip() != "device"
+            or read(adb, serial, "shell", "getprop", "ro.kernel.qemu").strip() != "1"
+            or read(adb, serial, "shell", "getprop", "ro.product.cpu.abi").strip() != "x86_64"):
+        raise ValueError("Expected disposable x86-64 emulator")
+    verify_installed_apk(adb, serial, package, engine_hash)
+    verify_installed_apk(adb, serial, test_package, test_hash)
+    uid = verify_package_uid(adb, serial, package)
+    api = read(adb, serial, "shell", "getprop", "ro.build.version.sdk").strip()
+
+    def force_stop():
+        command(adb, "-s", serial, "shell", "am", "force-stop", package)
+        for _ in range(20):
+            processes = parse_uid_processes(read(adb, serial, "shell", "ps", "-A", "-o", "UID,PID,NAME"), uid)
+            if not processes:
+                return
+            time.sleep(0.25)
+        raise ValueError("Cold process inventory is not empty")
+
+    root = Path(__file__).resolve().parents[1]
+    name = "blackout-lifecycle-" + uuid.uuid4().hex
+    rows, evidence = [], []
+    cleanup_ok = True
+    consent_attempted = False
+    started = False
+    with tempfile.TemporaryDirectory(prefix="bk-lifecycle-") as directory:
+        try:
+            force_stop()
+            consent_attempted = True
+            command(adb, "-s", serial, "shell", "cmd", "appops", "set", package, "ACTIVATE_VPN", "allow")
+            docker = ["docker", "run", "--pull", "never", "--rm", "-d", "--name", name,
+                      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                      "--sysctl", "net.ipv4.ip_forward=0", "--sysctl", "net.ipv6.conf.all.forwarding=0",
+                      "-p", "127.0.0.1:11940:11940/tcp", "-v", str(root) + ":/repo:ro"]
+            profile = None
+            if args.engine == "mihomo":
+                docker += ["-p", "127.0.0.1:11940:11940/udp", "blackout-openvpn-server-lab:review",
+                           "python3", "/repo/tool/mihomo_android_socks_fixture.py"]
+                ready = "MIHOMO_FIXTURE_READY"
+            else:
+                docker += ["--cap-add", "NET_ADMIN", "--cap-add", "NET_BIND_SERVICE", "--device", "/dev/net/tun",
+                           "-v", directory + ":/fixture", "blackout-openvpn-server-lab:review",
+                           "bash", "/repo/tool/test_openvpn_android_fixture.sh", "cert", "tcp",
+                           str(min(7200, args.cycles * 80 + 120))]
+                ready = "SYNTHETIC_ANDROID_FIXTURE_READY"
+            command(*docker, timeout=60)
+            started = True
+            for _ in range(100):
+                if ready in command("docker", "logs", name).splitlines():
+                    break
+                time.sleep(0.25)
+            else:
+                raise ValueError("Fixture readiness not confirmed")
+            if args.engine == "openvpn":
+                data = (Path(directory) / "profile.ovpn").read_bytes()
+                if not 0 < len(data) <= 65536:
+                    raise ValueError("Synthetic profile size invalid")
+                profile = base64.b64encode(data).decode("ascii")
+            batches = [1] * args.cycles if args.mode == "cold" else [args.cycles]
+            for cycles in batches:
+                if args.mode == "cold":
+                    force_stop()
+                invocation = [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
+                              "-e", "mode", "lifecycle", "-e", "cycles", str(cycles)]
+                if profile:
+                    invocation += ["-e", "fixture", profile]
+                invocation += [test_package + "/com.blackoutkit.vpn." + RUNNERS[args.engine]]
+                raw = command(*invocation, timeout=min(7200, 80 * cycles + 30))
+                try:
+                    batch = parse_block(raw, args.engine, cycles)
+                except ValueError:
+                    # Only fixed diagnostic metadata; no profile strings or logs.
+                    for line in raw.splitlines():
+                        if re.fullmatch(r"(?:OPENVPN_CANDIDATE_FAIL|MIHOMO_ANDROID_SERVICE_FAIL) phase=[a-z0-9-]{1,48} type=[A-Za-z0-9]{1,48}(?: stage=[a-z0-9-]{1,48} category=[A-Za-z0-9]{1,48} errno=(?:-1|[0-9]{1,3}))?", line):
+                            print(line, flush=True)
+                    raise
+                rows.extend(batch)
+                evidence.append(hashlib.sha256(raw.encode("utf-8")).hexdigest())
+                print(f"LIFECYCLE_PROGRESS {len(rows)}/{args.cycles}", flush=True)
+            if args.engine == "mihomo":
+                fixture_lines = command("docker", "logs", name).splitlines()
+                if any(fixture_lines.count(f"{protocol}_FIXTURE_PASS") != args.cycles for protocol in PROTOCOLS):
+                    raise ValueError("Upstream lifecycle payload inventory incomplete")
+            else:
+                # A fixture cannot silently expire or be replaced mid-series.
+                if ready not in command("docker", "logs", name).splitlines():
+                    raise ValueError("OpenVPN fixture evidence unavailable")
+            verify_installed_apk(adb, serial, package, engine_hash)
+            verify_installed_apk(adb, serial, test_package, test_hash)
+            if verify_package_uid(adb, serial, package) != uid:
+                raise ValueError("Package identity changed")
+        finally:
+            actions = [force_stop]
+            if consent_attempted:
+                actions.append(lambda: command(adb, "-s", serial, "shell", "cmd", "appops", "set", package, "ACTIVATE_VPN", "default"))
+            if started:
+                actions.append(lambda: command("docker", "stop", "-t", "2", name))
+            for action in actions:
+                try:
+                    action()
+                except (ValueError, RuntimeError, subprocess.SubprocessError, OSError):
+                    cleanup_ok = False
+                    print("LIFECYCLE_CLEANUP_INCOMPLETE", flush=True)
+        if not cleanup_ok or len(rows) != args.cycles:
+            raise ValueError("Lifecycle acceptance incomplete")
+        report = {
+            "engine": args.engine, "mode": args.mode, "cycles": len(rows),
+            "engine_apk_sha256": engine_hash, "test_apk_sha256": test_hash,
+            "device_abi": "x86_64", "api": api, "samples": rows, "summary": summary(rows, args.mode),
+            "instrumentation_output_sha256": evidence,
+            "scope": "synthetic emulator engine-session lifecycle; own UID traffic and own-process FD/thread counts",
+            "limitations": "Warm excludes the first cycle. Cold means process force-stopped, not device boot or app first frame. "
+                           "Counts are not all-UID memory or proof of leak freedom. No p95 below 30 observations. "
+                           "OpenVPN certificate IPv4 fixture only (native load contract precedes timing); "
+                           "Mihomo dual-stack own UID, not independent UID.",
+        }
+        publish_report(args.output, report)
+        print("BLACKOUT_LIFECYCLE_ACCEPTANCE_PASS", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--adb", default="adb")
+    parser.add_argument("--serial", required=True)
+    parser.add_argument("--disposable-emulator", action="store_true")
+    parser.add_argument("--engine", choices=PACKAGES, required=True)
+    parser.add_argument("--mode", choices=("cold", "warm"), required=True)
+    parser.add_argument("--cycles", type=int, required=True)
+    parser.add_argument("--engine-apk-sha256", required=True)
+    parser.add_argument("--test-apk-sha256", required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    execute(parser.parse_args())
+
+
+if __name__ == "__main__":
+    main()

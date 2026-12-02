@@ -76,3 +76,23 @@ Added an opt-in 128 KiB pipeline (eight 16 KiB chunks before reading echoes) wit
 ### Longer bounded workload and active CPU follow-up (2026-12-02)
 
 Added a distinct opt-in 8 MiB per-direction workload, three repetitions per path, 128 KiB window, fixed local synthetic endpoint and 45 s echo deadline per sample. Direct baseline passed 3/3 (median 7,967.906 ms, 8.422 Mbps). Tunnel readiness failed at own-UID IPv4 TCP echo (SocketException, errno unavailable) before independent tunnel traffic or concurrent sampling. No complete long-run metrics published. Active CPU collector is implemented, with conservative device BOOTTIME bounds and full-window containment in accepted tunneled echo intervals; requires at least three eligible windows for a median. Active runtime acceptance remains open. Separate short workloads and their accepted reports remain valid.
+
+
+### Extended throughput and active CPU accepted (2026-12-02)
+
+Two subsequent full 8 MiB direct/tunnel runs passed on the same retained engine APK. Direct/tunnel median payload goodput was 17.342/12.651 Mbps (resource sampler) and 18.654/10.290 Mbps (denser active CPU sampler). The old sampler produced only one fully overlapping CPU window, so its active median was withheld. The new collector uses 12 consecutive targeted windows without PSS/battery dumps or five-second pauses; four fully enclosed windows passed (20.5, 7.0, 14.5, 17.5%, median 16.0% of one core). Post-workload PSS medians 121099 and 121724 KiB, idle CPU 0.5% in both. The intermittent readiness failure did not recur; root cause remains open. Same engine binary, not a production speedup. Host variation and sampler overhead preclude causal comparison.
+
+Lifecycle instrumentation now measures service readiness, verified own-UID traffic readiness, teardown and own-process FD/thread counts separately. Both three-cycle warm smoke tests passed; the first cycle is excluded from warm medians. Mihomo medians 1290.595 ms service, 5671.613 ms traffic including the dual-stack and denial sentinel, 319.460 ms teardown. OpenVPN certificate IPv4 medians 528.277/795.997/121.604 ms. Different traffic checks make the traffic-readiness durations noncomparable. FD/thread counts after initial framework initialization stabilized during these two later observations; no leak-free or p95 claim.
+
+| Remaining performance gate | Evidence state |
+| --- | --- |
+| Mihomo 8 MiB matched goodput | Two accepted synthetic emulator runs |
+| Mihomo active CPU | Four fully overlapping windows accepted |
+| Intermittent own-UID TCP failure | Did not recur in two runs; root cause unresolved |
+| OpenVPN/Mihomo startup & teardown | Instrumentation and three-cycle warm smoke passed; 30 measured cold/warm starts pending |
+| Endurance (100 cycles) | Runner implemented; full run pending |
+| Flutter frame timings | Opt-in profile-mode synthetic library test and aggregation tests implemented; on-device profile run pending |
+| Engine-level throughput tuning and all-engine matched comparisons | Pending; no bottleneck attribution yet |
+| Physical ARM CPU/PSS, 30-minute battery/thermal, recovery, loss and long-running resource measurements | Pending authorized hardware measurements |
+
+The lifecycle runner is installed-only, restricted to an explicitly selected disposable x86-64 emulator with exact app and instrumentation APK hashes. Use python -m tool.lifecycle_performance --help for the opt-in cold/warm modes and bounded 1-100 cycles. The Flutter frame test requires a disposable device, profile mode and BLACKOUT_PERFORMANCE_LAB=true; it uses temporary synthetic storage, not app.main or real profiles. Run with the existing integration driver using flutter drive --profile --driver=test_driver/integration_test.dart --target=integration_test/library_frame_performance_test.dart --dart-define=BLACKOUT_PERFORMANCE_LAB=true -d <DISPOSABLE_DEVICE>. Do not install the profiling app over a real user installation.

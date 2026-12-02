@@ -42,6 +42,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     private boolean handoverTest;
     private boolean brokerTest;
     private boolean performanceTest;
+    private boolean lifecycleTest;
+    private String lifecycleCycles;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -49,6 +51,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         handoverTest = args != null && "handover".equals(args.getString("mode"));
         brokerTest = args != null && "broker".equals(args.getString("mode"));
         performanceTest = args != null && "performance".equals(args.getString("mode"));
+        lifecycleTest = args != null && "lifecycle".equals(args.getString("mode"));
+        lifecycleCycles = args == null ? null : args.getString("cycles");
         start();
     }
 
@@ -60,8 +64,19 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 require(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN);
                 MihomoBrokerAcceptance.run();
                 result.putString("stream", "\nMIHOMO_BROKER_NEGATIVE_PASS\n");
+            } else if (lifecycleTest) {
+                require(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN);
+                StringBuilder report = new StringBuilder("\n");
+                int cycles = LifecycleTiming.cycles(lifecycleCycles);
+                for (int i = 1; i <= cycles; i++) {
+                    phase = "lifecycle";
+                    LifecycleTiming timing = new LifecycleTiming();
+                    serve(timing);
+                    report.append(timing.sample("mihomo", i));
+                }
+                result.putString("stream", report.append("BLACKOUT_LIFECYCLE_PASS\n").toString());
             } else {
-                serve();
+                serve(null);
                 result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_PASS\n");
             }
             finish(Activity.RESULT_OK, result);
@@ -73,10 +88,13 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         }
     }
 
-    private void serve() throws Exception {
+    private void serve(LifecycleTiming timing) throws Exception {
         Context context = getTargetContext();
         require(ENGINE_PACKAGE.equals(context.getPackageName()));
         require(VpnService.prepare(context) == null);
+        require(!BlackoutVpnService.Companion.isRunning());
+        require(!BlackoutVpnService.Companion.isTunnelHeld());
+        require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
         File ready = new File(context.getFilesDir(), READY);
         File stop = new File(context.getFilesDir(), STOP);
         File held = new File(context.getFilesDir(), "mihomo-fixture-held");
@@ -111,6 +129,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 new ArrayList<>(BuildConfig.ENABLE_MIHOMO_DIRECT_TUN
                         ? Arrays.asList("192.0.2.53", "2001:db8::53") : Arrays.asList("192.0.2.53")));
         try {
+            if (timing != null) timing.begin();
             context.startForegroundService(start);
             long deadline = SystemClock.elapsedRealtime() + 40000;
             while (!BlackoutVpnService.Companion.isRunning()
@@ -131,6 +150,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 }
                 throw new AssertionError("Engine did not confirm readiness");
             }
+            if (timing != null) timing.engineReady();
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
                 require(!stale.exists() && !staleMarker.exists());
             }
@@ -155,6 +175,12 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 android.util.Log.i("MihomoAcceptance", "OWN_UID_PROTECTED_PAYLOAD_PASS count=" + after);
                 phase = "own-uid-sentinel";
                 sentinel(context, false);
+            }
+            // Lifecycle mode validates both IP families from the service UID
+            // and the denial sentinel; independent UID acceptance is separate.
+            if (timing != null) {
+                timing.trafficReady();
+                return;
             }
             require(ready.createNewFile());
             phase = "probe";
@@ -217,14 +243,17 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             });
             Intent disconnect = new Intent(context, BlackoutVpnService.class);
             disconnect.setAction(BlackoutVpnService.ACTION_DISCONNECT);
+            if (timing != null) timing.beginStop();
             context.startService(disconnect);
             require(ended.await(15, TimeUnit.SECONDS) && success[0]);
             require(!BlackoutVpnService.Companion.isRunning());
+            require(!BlackoutVpnService.Companion.isTunnelHeld());
             require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
                 String[] sessions = direct.list((dir, name) -> name.matches("session--?[0-9]+\\.json(\\.tun-ready)?"));
                 require(sessions != null && sessions.length == 0);
             }
+            if (timing != null) timing.stopped();
             phase = prior;
         }
     }

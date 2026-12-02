@@ -121,6 +121,30 @@ class MihomoPerformanceReportTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             active_cpu_summary(invalid, HASH, intervals)
 
+    def test_dense_active_profile_requires_exact_inventory(self):
+        _, resources = fixture()
+        resources.update(cpu_method="top-window", cpu_window_seconds=2,
+                         cpu_clock="device-boottime-conservative", sampling_profile="active-cpu-only")
+        second = 1000000000
+        resources["samples"] = [
+            {"cpu_start_ns": start * second, "cpu_end_ns": (start + 2) * second,
+             "cpu_percent": start, "inventory_stable": True, "process_count": 2,
+             "pss_kib": None, "battery": None}
+            for start in range(1, 25, 2)
+        ]
+        intervals = [{"start_ns": 5 * second, "end_ns": 13 * second}]
+        result = active_cpu_summary(resources, HASH, intervals)
+        self.assertEqual(result["values"], [5, 7, 9, 11])
+        self.assertEqual(result["median"], 8)
+        invalid = copy.deepcopy(resources)
+        invalid["samples"].pop()
+        with self.assertRaises(ValueError):
+            active_cpu_summary(invalid, HASH, intervals)
+        invalid = copy.deepcopy(resources)
+        invalid["samples"][0]["pss_kib"] = 100
+        with self.assertRaises(ValueError):
+            active_cpu_summary(invalid, HASH, intervals)
+
     def test_explicit_cpu_window_metadata(self):
         lines, resources = fixture()
         resources.update(cpu_method="top-window", cpu_window_seconds=2)

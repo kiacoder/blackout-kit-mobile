@@ -1,0 +1,71 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute
+
+
+def fixture(cycles=3, engine="mihomo"):
+    return [
+        f"BLACKOUT_LIFECYCLE_SAMPLE engine={engine} cycle={i} ready_ns=1000000000 "
+        "traffic_ns=2000000000 stop_ns=300000000 fd_before=30 fd_after=31 "
+        "threads_before=10 threads_after=11"
+        for i in range(1, cycles + 1)
+    ] + ["BLACKOUT_LIFECYCLE_PASS", "INSTRUMENTATION_CODE: -1"]
+
+
+class LifecyclePerformanceTest(unittest.TestCase):
+    def test_exact_inventory_both_engines(self):
+        for engine in ("mihomo", "openvpn"):
+            rows = parse_block("\n".join(fixture(engine=engine)), engine, 3)
+            self.assertEqual(len(rows), 3)
+            self.assertEqual(summary(rows, "cold")["traffic_ms"]["median"], 2000)
+            self.assertEqual(summary(rows, "warm")["traffic_ms"]["count"], 2)
+            self.assertIsNone(summary(rows, "warm")["traffic_ms"]["p95_nearest_rank"])
+            self.assertEqual(summary(rows, "warm")["fd"]["max_cycle_delta"], 1)
+
+    def test_reject_incomplete_or_failed_cycles(self):
+        lines = fixture()
+        for bad in (lines[1:], lines + [lines[0]], lines + [lines[-1]], lines[:-1],
+                    lines + ["INSTRUMENTATION_CODE: 0"], lines + ["INSTRUMENTATION_RESULT: shortMsg=Process crashed."],
+                    [lines[1], lines[0], *lines[2:]],
+                    [line.replace("traffic_ns=2000000000", "traffic_ns=500000000") for line in lines],
+                    [line.replace("stop_ns=300000000", "stop_ns=30000000000") for line in lines]):
+            with self.assertRaises(ValueError):
+                parse_block("\n".join(bad), "mihomo", 3)
+        with self.assertRaises(ValueError):
+            parse_block("\n".join(lines), "openvpn", 3)
+
+    def test_p95_requires_thirty_measured_cycles(self):
+        rows = parse_block("\n".join(fixture(31)), "mihomo", 31)
+        for i, row in enumerate(rows):
+            row["traffic_ns"] = (i + 1) * 1000000
+        self.assertEqual(summary(rows, "warm")["traffic_ms"]["p95_nearest_rank"], 30)
+        self.assertIsNone(summary(rows[:30], "warm")["traffic_ms"]["p95_nearest_rank"])
+        self.assertEqual(summary(rows[:30], "cold")["traffic_ms"]["p95_nearest_rank"], 29)
+
+    def test_publication_is_exclusive_and_never_partial(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "report.json"
+            publish_report(path, {"cycles": 3})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"cycles": 3})
+            with self.assertRaises(FileExistsError):
+                publish_report(path, {"cycles": 99})
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8")), {"cycles": 3})
+            bad = Path(directory) / "bad.json"
+            with self.assertRaises(ValueError):
+                publish_report(bad, {"invalid": float("nan")})
+            self.assertFalse(bad.exists())
+            self.assertEqual(list(Path(directory).iterdir()), [path])
+
+    def test_preflight_invalid_options_do_not_touch_adb(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            args = Namespace(disposable_emulator=False, serial="emulator-5554",
+                             cycles=3, engine_apk_sha256="a"*64, test_apk_sha256="b"*64,
+                             output=Path(directory) / "report.json")
+            with patch("tool.lifecycle_performance.read") as reader, self.assertRaises(ValueError):
+                execute(args)
+            reader.assert_not_called()

@@ -183,7 +183,7 @@ try {
             # Collect candidate windows concurrently, then validate actual
             # overlap against device BOOTTIME payload intervals offline.
             $sampleJob = Start-Job -ScriptBlock { param($script,$exe,$serial,$package,$hash)
-                & python $script --adb $exe --serial $serial --package $package --disposable-emulator --uid-processes --expected-apk-sha256 $hash --scenario connected --samples 6 --interval 5 --cpu-method top-window --capture-cpu-window
+                & python $script --adb $exe --serial $serial --package $package --disposable-emulator --uid-processes --expected-apk-sha256 $hash --scenario connected --samples 12 --interval 0 --cpu-method top-window --capture-cpu-window --active-cpu-only
                 if ($LASTEXITCODE -ne 0) { throw 'Concurrent metrics collection failed' }
             } -ArgumentList (Join-Path $root 'tool\device_metrics.py'),$adb,$Serial,$engine,$EngineApkSha256
             try {

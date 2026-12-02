@@ -29,13 +29,17 @@ def active_cpu_summary(candidates, expected_hash, intervals):
             or candidates.get("cpu_clock") != "device-boottime-conservative"):
         raise ValueError("Invalid active CPU identity or clock")
     rows = candidates.get("samples")
-    if not isinstance(rows, list) or len(rows) != 6:
+    profile = candidates.get("sampling_profile", "resources")
+    expected = {"resources": 6, "active-cpu-only": 12}.get(profile)
+    if expected is None or not isinstance(rows, list) or len(rows) != expected:
         raise ValueError("Invalid concurrent sample inventory")
     accepted = []
     previous_end = 0
     for row in rows:
         if not isinstance(row, dict):
             raise ValueError("Malformed concurrent sample")
+        if profile == "active-cpu-only" and (row.get("pss_kib") is not None or row.get("battery") is not None):
+            raise ValueError("Unexpected resource data in active-only sample")
         start, end = row.get("cpu_start_ns"), row.get("cpu_end_ns")
         if start is None and end is None:
             continue
@@ -52,8 +56,9 @@ def active_cpu_summary(candidates, expected_hash, intervals):
             raise ValueError("Invalid concurrent CPU value")
         if any(start >= span["start_ns"] and end <= span["end_ns"] for span in intervals):
             accepted.append(value)
-    return {"samples": len(accepted), "median": statistics.median(accepted) if len(accepted) >= 3 else None,
-            "method": "top-window", "window_seconds": 2}
+    return {"samples": len(accepted), "values": accepted,
+            "median": statistics.median(accepted) if len(accepted) >= 3 else None,
+            "method": "top-window", "window_seconds": 2, "sampling_profile": profile}
 
 
 def summarize_run(log, resources, expected_hash, workload="sequential"):

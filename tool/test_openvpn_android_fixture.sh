@@ -6,6 +6,8 @@ umask 077
 [[ "$(cat /proc/sys/net/ipv4/ip_forward)" == 0 ]] || { echo 'Refusing forwarding-enabled server'; exit 2; }
 mode="${1:-cert}"
 transport="${2:-tcp}"
+lifetime="${3:-300}"
+[[ "$lifetime" =~ ^[1-9][0-9]{0,3}$ ]] && (( lifetime <= 7200 )) || { echo 'Invalid fixture lifetime'; exit 2; }
 case "$mode" in cert|encrypted-login|login-only|hold|tls-auth|tls-crypt|tls-crypt-v2|tls13|handover|dualstack) ;; *) exit 2 ;; esac
 case "$transport" in tcp|udp) ;; *) exit 2 ;; esac
 work="$(mktemp -d)"
@@ -162,7 +164,7 @@ kill -0 "$echo_pid"
 mv /fixture/profile.tmp /fixture/profile.ovpn
 echo 'SYNTHETIC_ANDROID_FIXTURE_READY'
 # Bounded lifetime; no daemon survives the test container.
-for i in $(seq 1 300); do
+for i in $(seq 1 "$lifetime"); do
   if [[ "$mode" == hold && -f stop-server && ! -f server-restarted ]]; then
     # Restart the VPN server but keep the TCP endpoint reachable. The
     # fixture auth script now rejects all reauthentication.

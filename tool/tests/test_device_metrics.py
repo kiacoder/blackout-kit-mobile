@@ -212,6 +212,28 @@ class DeviceMetricsTest(unittest.TestCase):
         self.assertIsNone(result["pss_kib"])
         self.assertEqual(result["cpu_percent"], 7.0)
 
+    def test_active_only_omits_memory_and_battery_queries(self):
+        inventory = "UID PID NAME" + chr(10) + "10042 100 app" + chr(10) + "10042 101 native"
+        raw = chr(10).join(["PID %CPU", "100 0.0", "101 0.0",
+                           "PID %CPU", "100 2.0", "101 3.0"])
+        with patch("tool.device_metrics.read",
+                   side_effect=[inventory, "100.00 90.00", raw, "102.01 92.00", inventory]) as reader:
+            result = sample_uid("adb", "fixture", 10042, "top-window", True, True)
+        self.assertEqual(reader.call_count, 5)
+        self.assertEqual(result["cpu_percent"], 5.0)
+        self.assertIsNone(result["pss_kib"])
+        self.assertIsNone(result["battery"])
+        self.assertTrue(result["inventory_stable"])
+
+    def test_active_only_invalid_options_fail_before_adb(self):
+        for extra in ([], ["--uid-processes"], ["--uid-processes", "--capture-cpu-window", "--cpu-method", "top-window"]):
+            args = ["device_metrics", "--serial", "emulator-5554", "--scenario", "connected",
+                    "--active-cpu-only"] + extra
+            with (patch("sys.argv", args), patch("sys.stderr", io.StringIO()),
+                  patch("tool.device_metrics.read") as reader, self.assertRaises(SystemExit)):
+                main()
+            reader.assert_not_called()
+
     def test_uid_change_blocks_report_publication(self):
         args = ["device_metrics", "--serial", "emulator-5554", "--package",
                 "com.blackoutkit.vpn.mihomotest", "--disposable-emulator",

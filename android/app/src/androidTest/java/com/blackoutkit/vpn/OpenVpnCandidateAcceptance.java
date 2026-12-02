@@ -30,11 +30,13 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     private String fixture;
     private String mode;
     private String phase = "load";
+    private String lifecycleCycles;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         fixture = args.getString("fixture");
         mode = args.getString("mode", "cert");
+        lifecycleCycles = args.getString("cycles");
         start();
     }
 
@@ -69,7 +71,20 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 return;
             }
             loadContract();
-            if (fixture != null) trafficContract();
+            if ("lifecycle".equals(mode)) {
+                require(fixture != null);
+                StringBuilder report = new StringBuilder("\n");
+                int cycles = LifecycleTiming.cycles(lifecycleCycles);
+                for (int i = 1; i <= cycles; i++) {
+                    LifecycleTiming timing = new LifecycleTiming();
+                    trafficContract(timing);
+                    report.append(timing.sample("openvpn", i));
+                }
+                result.putString("stream", report.append("BLACKOUT_LIFECYCLE_PASS\n").toString());
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
+            if (fixture != null) trafficContract(null);
             result.putString("stream", "\nOPENVPN_CANDIDATE_LOAD_PASS\n"
                     + (fixture != null ? "OPENVPN_ANDROID_TRAFFIC_PASS\n" : ""));
             finish(Activity.RESULT_OK, result);
@@ -111,7 +126,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         }
     }
 
-    private void trafficContract() throws Exception {
+    private void trafficContract(LifecycleTiming timing) throws Exception {
         phase = "consent";
         Context context = getTargetContext();
         // Never bypass VPN consent in the application. The emulator runner
@@ -121,6 +136,8 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         require(profile.contains("remote 10.0.2.2 11940\n"));
         require(profile.contains("verify-x509-name server name\n"));
         require(!BlackoutVpnService.Companion.isRunning());
+        require(!BlackoutVpnService.Companion.isTunnelHeld());
+        require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
         Intent start = new Intent(context, BlackoutVpnService.class);
         start.setAction(BlackoutVpnService.ACTION_CONNECT);
         start.putExtra(BlackoutVpnService.EXTRA_PROTOCOL, "openvpn");
@@ -157,6 +174,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         String token = OpenVpnProfileHandoff.INSTANCE.stage(profile, auth);
         start.putExtra(BlackoutVpnService.EXTRA_OPENVPN_PROFILE_TOKEN, token);
         try {
+            if (timing != null) timing.begin();
             context.startForegroundService(start);
             long deadline = SystemClock.elapsedRealtime() + 40000;
             while (!BlackoutVpnService.Companion.isRunning()
@@ -164,6 +182,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 SystemClock.sleep(100);
             }
             require(BlackoutVpnService.Companion.isRunning());
+            if (timing != null) timing.engineReady();
             phase = "routes";
             ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
             // VpnService.establish returns before the network agent's routing
@@ -201,6 +220,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 phase = "ipv6-payloads";
                 ipv6Payloads();
             }
+            if (timing != null) timing.trafficReady();
             if ("handover".equals(mode)) handover(context, expectedDns);
             if (hold) {
                 phase = "connected-sentinel";
@@ -240,6 +260,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
             });
             Intent stop = new Intent(context, BlackoutVpnService.class);
             stop.setAction(BlackoutVpnService.ACTION_DISCONNECT);
+            if (timing != null) timing.beginStop();
             context.startService(stop);
             require(ended.await(15, TimeUnit.SECONDS) && success[0]);
             require(!BlackoutVpnService.Companion.isRunning());
@@ -254,6 +275,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 }
                 require(reachable);
             }
+            if (timing != null) timing.stopped();
             phase = prior;
         }
     }

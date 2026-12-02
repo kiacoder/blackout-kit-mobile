@@ -177,7 +177,8 @@ def device_uptime_ns(adb, serial):
     return int(seconds) * 1000000000 + int(fraction) * 10000000
 
 
-def sample_uid(adb, serial, uid, cpu_method="dumpsys", capture_cpu_window=False):
+def sample_uid(adb, serial, uid, cpu_method="dumpsys", capture_cpu_window=False,
+               active_cpu_only=False):
     """Measure all visible processes sharing the selected UID, including children."""
     record = {"elapsed_monotonic_s": time.monotonic(),
               "pss_kib": None, "cpu_percent": None, "process_count": None,
@@ -190,7 +191,7 @@ def sample_uid(adb, serial, uid, cpu_method="dumpsys", capture_cpu_window=False)
         if not before or len(before) > 16:
             raise ValueError("Missing or excessive process inventory")
         record["process_count"] = len(before)
-        values = [
+        values = [] if active_cpu_only else [
             parse_single_process_memory(read(adb, serial, "shell", "dumpsys", "meminfo", str(pid)))
             for pid in before
         ]
@@ -208,13 +209,14 @@ def sample_uid(adb, serial, uid, cpu_method="dumpsys", capture_cpu_window=False)
             cpu = None
         if inventory() == before:
             record["inventory_stable"] = True
-            if all(value is not None for value in values):
+            if values and all(value is not None for value in values):
                 record["pss_kib"] = sum(values)
             record["cpu_percent"] = cpu
     except (ValueError, subprocess.SubprocessError, OSError):
         # Never publish partial totals or raw process data.
         pass
-    record["battery"] = parse_battery(read(adb, serial, "shell", "dumpsys", "battery"))
+    record["battery"] = (None if active_cpu_only
+                         else parse_battery(read(adb, serial, "shell", "dumpsys", "battery")))
     return record
 
 
@@ -244,11 +246,17 @@ def main():
                         help="Use two targeted top frames for an explicit private UID CPU window")
     parser.add_argument("--capture-cpu-window", action="store_true",
                         help="Record conservative device boot-time bounds around targeted CPU sampling")
+    parser.add_argument("--active-cpu-only", action="store_true",
+                        help="Private targeted CPU windows without memory or battery queries")
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--interval", type=int, default=5)
     args = parser.parse_args()
-    if not 1 <= args.samples <= 120 or not 5 <= args.interval <= 60:
-        parser.error("Use 1–120 samples and a 5–60 second interval")
+    if args.active_cpu_only:
+        if (not args.uid_processes or not args.capture_cpu_window or args.cpu_method != "top-window"
+                or args.scenario != "connected" or not 1 <= args.samples <= 12 or args.interval != 0):
+            parser.error("Active CPU mode requires targeted clock bounds, 1-12 windows and interval zero")
+    elif not 1 <= args.samples <= 120 or not 5 <= args.interval <= 60:
+        parser.error("Use 1-120 samples and a 5-60 second interval")
     if args.capture_cpu_window and (not args.uid_processes or args.cpu_method != "top-window"):
         parser.error("CPU clock bounds require private targeted CPU windows")
     if args.cpu_method != "dumpsys" and not args.uid_processes:
@@ -277,11 +285,12 @@ def main():
     start = time.monotonic()
     for index in range(args.samples):
         record = (sample_uid(args.adb, args.serial, uid, cpu_method=args.cpu_method,
-                             capture_cpu_window=args.capture_cpu_window) if uid is not None
+                             capture_cpu_window=args.capture_cpu_window,
+                             active_cpu_only=args.active_cpu_only) if uid is not None
                   else sample(args.adb, args.serial, args.package))
         record["elapsed_monotonic_s"] = round(record["elapsed_monotonic_s"] - start, 3)
         readings.append(record)
-        if index + 1 < args.samples:
+        if index + 1 < args.samples and args.interval:
             time.sleep(args.interval)
     if uid is not None:
         verify_installed_apk(args.adb, args.serial, args.package, expected)
@@ -295,6 +304,7 @@ def main():
         "device_abi": read(args.adb, args.serial, "shell", "getprop", "ro.product.cpu.abi").strip(),
         "api": read(args.adb, args.serial, "shell", "getprop", "ro.build.version.sdk").strip(),
         "cpu_clock": "device-boottime-conservative" if args.capture_cpu_window else None,
+        "sampling_profile": "active-cpu-only" if args.active_cpu_only else "resources",
         "cpu_method": args.cpu_method,
         "cpu_window_seconds": CPU_WINDOW_SECONDS if args.cpu_method == "top-window" else None,
         "samples": readings, "pss_kib": summarize(readings, "pss_kib"),

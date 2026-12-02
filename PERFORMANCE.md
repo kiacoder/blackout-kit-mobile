@@ -18,6 +18,7 @@ inventory. Cached unchanged benchmark ranking reads (2,000 profiles, 100
 reads, seven repetitions) improved from 254.230 ms to 0.070 ms median;
 ranking is recomputed when visibility or results change. These are matched
 synthetic host medians, not Android rendering or device throughput.
+Warm library search (2,000 synthetic profiles, 23 distinct queries, seven alternating repetitions) improved from 20.636 ms to 7.127 ms median by caching normalized display-only search text. Search results and sort order matched; ownership, source names and profile changes invalidate the corpus. The cache adds memory use, and cold-cache or physical-device performance is not measured.
 A populated multi-source refresh now reads one final library snapshot
 instead of one per successful source. An empty library still publishes
 its first available source early. Snapshot counts are regression-tested;

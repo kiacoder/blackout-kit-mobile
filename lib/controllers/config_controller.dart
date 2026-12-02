@@ -93,6 +93,8 @@ class ConfigController extends GetxController {
   int _visibilityEpoch = 0;
   int _cachedVisibilityEpoch = -1;
   List<Config> _visibleCache = const [];
+  int _cachedSearchEpoch = -1;
+  Map<String, String> _searchTextByHash = const {};
   int _cachedStatsEpoch = -1;
   Map<String, dynamic> _statsCache = const {};
   int _cachedBenchmarkEpoch = -1;
@@ -101,6 +103,9 @@ class ConfigController extends GetxController {
   void _invalidateFilterCache() => _filterEpoch++;
   void _invalidateVisibility() {
     _visibilityEpoch++;
+    // Drop old display text immediately on ownership or library changes.
+    _searchTextByHash = const {};
+    _cachedSearchEpoch = -1;
     _invalidateFilterCache();
   }
 
@@ -203,6 +208,8 @@ class ConfigController extends GetxController {
       worker.dispose();
     }
     _filterWorkers.clear();
+    _searchTextByHash = const {};
+    _cachedSearchEpoch = -1;
     // Best-effort asynchronous drain; abrupt OS termination is not a flush.
     unawaited(flushTestResults());
     super.onClose();
@@ -613,6 +620,38 @@ class ConfigController extends GetxController {
     return filtered;
   }
 
+  /// Reuse normalized display-only text between successive search queries.
+  /// Result changes affect ranking, not the searchable corpus. Visibility
+  /// changes include source names and ownership and invalidate the corpus.
+  Map<String, String> _searchCorpus(List<Config> visible) {
+    final cacheEnabled = _filterWorkers.isNotEmpty;
+    if (cacheEnabled && _cachedSearchEpoch == _visibilityEpoch) {
+      return _searchTextByHash;
+    }
+    final sourceNames = {
+      for (final source in sources) source.id: source.name.toLowerCase(),
+    };
+    final corpus = <String, String>{};
+    for (final config in visible) {
+      final hash = config.getHash();
+      final sourceIds = sourceIdsByHash[hash] ??
+          (sourceIdByHash[hash] == null
+              ? const <String>{}
+              : {sourceIdByHash[hash]!});
+      corpus[hash] = <String>[
+        config.displayName,
+        config.address,
+        config.protocol,
+        ...sourceIds.map((id) => sourceNames[id] ?? id),
+      ].join(' ').toLowerCase();
+    }
+    if (cacheEnabled) {
+      _searchTextByHash = corpus;
+      _cachedSearchEpoch = _visibilityEpoch;
+    }
+    return corpus;
+  }
+
   List<Config> _computeFilteredConfigs() {
     var filtered = List<Config>.of(visibleConfigs);
 
@@ -620,19 +659,9 @@ class ConfigController extends GetxController {
     // source labels from the already-loaded source and attribution maps.
     final query = searchQuery.value.trim().toLowerCase();
     if (query.isNotEmpty) {
-      final sourceNames = {for (final source in sources) source.id: source.name.toLowerCase()};
-      filtered = filtered.where((config) {
-        final hash = config.getHash();
-        final sourceIds = sourceIdsByHash[hash] ??
-            (sourceIdByHash[hash] == null ? const <String>{} : {sourceIdByHash[hash]!});
-        final searchable = <String>[
-          config.displayName,
-          config.address,
-          config.protocol,
-          ...sourceIds.map((id) => sourceNames[id] ?? id),
-        ].join(' ').toLowerCase();
-        return searchable.contains(query);
-      }).toList();
+      final searchable = _searchCorpus(filtered);
+      filtered = filtered.where((config) =>
+          searchable[config.getHash()]!.contains(query)).toList();
     }
 
     // Filter by protocol

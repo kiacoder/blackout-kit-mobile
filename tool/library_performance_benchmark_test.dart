@@ -430,4 +430,101 @@ void main() {
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
 
+
+  test('matched repeated search queries on unchanged display corpus', () async {
+    const count = 2000;
+    const repetitions = 7;
+    final root = await Directory.systemTemp.createTemp('bk_search_benchmark');
+    Hive.init(root.path);
+    final service = ConfigService(
+        keyStore: MemoryKeyStore(), logger: Logger(level: Level.off));
+    await service.initialize();
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService(),
+        logger: Logger(level: Level.off));
+    try {
+      await controller.initialize();
+      final profiles = List.generate(count, (i) => ConfigParser.parse(
+          'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp#Fixture$i')!);
+      controller.allConfigs.value = profiles;
+      controller.sources.value = const [
+        ConfigSource(id: 's1', name: 'Alpha Feed', owner: 'fixture', repo: 'one'),
+        ConfigSource(id: 's2', name: 'Beta Feed', owner: 'fixture', repo: 'two'),
+      ];
+      controller.sourceIdsByHash.value = {
+        for (var i = 0; i < count; i++)
+          profiles[i].getHash(): {if (i.isEven) 's1', 's2'},
+      };
+      controller.sortBy.value = 'name';
+      final queries = [
+        for (var i = 0; i < 10; i++) ...['fixture$i', '$i.invalid vless'],
+        'alpha feed', 'beta feed', 'not found',
+      ];
+      List<Config> legacy(String query) {
+        final sourceNames = {
+          for (final source in controller.sources)
+            source.id: source.name.toLowerCase(),
+        };
+        final filtered = controller.visibleConfigs.where((config) {
+          final hash = config.getHash();
+          final owners = controller.sourceIdsByHash[hash] ??
+              (controller.sourceIdByHash[hash] == null
+                  ? const <String>{}
+                  : {controller.sourceIdByHash[hash]!});
+          return <String>[
+            config.displayName, config.address, config.protocol,
+            ...owners.map((id) => sourceNames[id] ?? id),
+          ].join(' ').toLowerCase().contains(query);
+        }).toList()
+          ..sort((a,b) => a.displayName.compareTo(b.displayName));
+        return filtered;
+      }
+      List<Config> current(String query) {
+        controller.searchQuery.value = query;
+        return controller.getFilteredConfigs();
+      }
+      final expected = <List<Config>>[for (final q in queries) legacy(q)];
+      for (var i = 0; i < queries.length; i++) {
+        expect(current(queries[i]), expected[i]);
+      }
+      final expectedCount = expected.fold<int>(0, (n, rows) => n + rows.length);
+      int measure(List<Config> Function(String) action) {
+        final watch = Stopwatch()..start();
+        var rows = 0;
+        for (final q in queries) {
+          rows += action(q).length;
+        }
+        watch.stop();
+        expect(rows, expectedCount);
+        return watch.elapsedMicroseconds;
+      }
+      measure(legacy);
+      measure(current);
+      final before = <int>[], after = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          before.add(measure(legacy));
+          after.add(measure(current));
+        } else {
+          after.add(measure(current));
+          before.add(measure(legacy));
+        }
+      }
+      stdout.writeln('SEARCH_CORPUS_BENCHMARK ${jsonEncode({
+        'scope': 'host, warm unchanged display corpus, synthetic profiles',
+        'profiles': count,
+        'distinct_queries': queries.length,
+        'repetitions': repetitions,
+        'legacy_rebuild_text': stats(before),
+        'cached_display_text': stats(after),
+      })}');
+    } finally {
+      controller.onClose();
+      await Hive.close();
+      await root.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
 }

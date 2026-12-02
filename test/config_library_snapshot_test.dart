@@ -170,4 +170,45 @@ void main() {
     }
   });
 
+
+  test('search corpus tracks ownership, names and visible profile replacement',
+      () async {
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService());
+    await controller.initialize();
+    try {
+      final a = fixture(1), b = fixture(2);
+      controller.allConfigs.value = [a, b];
+      controller.sources.value = [
+        const ConfigSource(id: 's1', name: 'Alpha Feed', owner: 'fixture', repo: 'one'),
+        const ConfigSource(id: 's2', name: 'Beta Feed', owner: 'fixture', repo: 'two'),
+      ];
+      controller.sourceIdsByHash[a.getHash()] = {'s1', 's2'};
+      controller.sourceIdByHash[b.getHash()] = 's2';
+      List<Config> search(String query) {
+        controller.searchQuery.value = query;
+        return controller.getFilteredConfigs();
+      }
+      expect(search(' ALPHA feed '), [a]);
+      expect(search('vless alpha'), [a]);
+      expect(search('fixture2.invalid'), [b]);
+      expect(search('beta feed'), unorderedEquals([a, b]));
+      controller.sources[0] = controller.sources[0].copyWith(name: 'Renamed');
+      expect(search('alpha feed'), isEmpty);
+      expect(search('renamed'), [a]);
+      controller.sourceIdsByHash[a.getHash()] = {'s2'};
+      expect(search('renamed'), isEmpty);
+      expect(search('beta feed'), unorderedEquals([a, b]));
+      controller.sources[1] = controller.sources[1].copyWith(isEnabled: false);
+      expect(search('beta feed'), isEmpty);
+      controller.allConfigs.value = [fixture(3)];
+      expect(search('fixture3.invalid'), hasLength(1));
+      expect(search('fixture2.invalid'), isEmpty);
+    } finally {
+      controller.onClose();
+    }
+  });
+
 }

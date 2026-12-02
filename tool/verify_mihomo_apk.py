@@ -27,10 +27,14 @@ def expected(manifest):
     return result
 
 
-def verify(apk, manifest, badging, package=PACKAGE):
+def verify(apk, manifest, badging, package=PACKAGE, *, abis=ABIS):
+    if not abis or len(set(abis)) != len(abis) or not set(abis) <= set(ABIS):
+        raise ValueError("Invalid requested ABI inventory")
     if not badging.startswith(f"package: name='{package}' ") or "application-debuggable" not in badging.splitlines():
         raise ValueError("Expected isolated debuggable Mihomo package")
-    records = expected(manifest)
+    full_records = expected(manifest)
+    records = {name: digest for name, digest in full_records.items()
+               if name.split("/")[1] in abis}
     with zipfile.ZipFile(apk) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)):
@@ -38,7 +42,7 @@ def verify(apk, manifest, badging, package=PACKAGE):
         actual = {n for n in names if n.startswith("lib/") and n.endswith("/libmihomo.so")}
         if actual != set(records):
             raise ValueError("Mihomo APK inventory differs from reviewed ABIs")
-        for abi in ABIS:
+        for abi in abis:
             for library in ("libtun2socks.so", "libfdlauncher.so"):
                 if f"lib/{abi}/{library}" not in names:
                     raise ValueError("Missing required bridge library: " + library)

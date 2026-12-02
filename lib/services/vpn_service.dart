@@ -118,15 +118,25 @@ class VPNService {
   Future<Map<String, dynamic>> validateNativeConfiguration(Config config) async {
     String engine;
     String document;
-    if (config is MihomoConfig) {
-      engine = 'mihomo';
-      document = config.buildRuntimeJson();
-    } else if (isSingboxProtocol(config.protocol)) {
-      engine = 'sing-box';
-      document = const SingboxConfigBuilder().buildJson(config);
-    } else {
-      return {'valid': false, 'code': 'CHECK_UNAVAILABLE',
-        'message': 'No standalone native checker is exposed for this profile.'};
+    try {
+      if (config is MihomoConfig) {
+        engine = 'mihomo';
+        document = config.buildRuntimeJson(socksPort: defaultSocksPort);
+      } else if (isSingboxProtocol(config.protocol)) {
+        engine = 'sing-box';
+        document = const SingboxConfigBuilder().buildJson(config);
+      } else {
+        return {'valid': false, 'code': 'CHECK_UNAVAILABLE',
+          'message': 'No standalone native checker is exposed for this profile.'};
+      }
+    } on ArgumentError {
+      // Builder exceptions may include profile values. Return a fixed message
+      // rather than echoing imported credentials or native configuration.
+      return {'valid': false, 'code': 'PROFILE_REFUSED',
+        'message': 'This profile contains invalid or unsupported runtime options.'};
+    } on FormatException {
+      return {'valid': false, 'code': 'PROFILE_REFUSED',
+        'message': 'This profile cannot be encoded for the installed engine.'};
     }
     try {
       final value = await platform.invokeMethod<Map>('validateEngineConfig',

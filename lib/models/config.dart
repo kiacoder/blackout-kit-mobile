@@ -2219,11 +2219,35 @@ class MihomoConfig extends Config {
         !uri.hasFragment && uri.port >= 1 && uri.port <= 65535;
   }
 
+  /// Validate container shapes without interpreting the native rule grammar.
+  /// Reference resolution, group cycles and rule semantics belong to Mihomo.
+  static void _validateRoutingShape(Map<String, dynamic> data) {
+    for (final key in ['proxies', 'proxy-groups']) {
+      if (!data.containsKey(key)) continue;
+      final entries = data[key];
+      if (entries is! List || entries.any((entry) => entry is! Map)) {
+        throw ArgumentError('Proxy and group inventories must be lists of mappings.');
+      }
+    }
+    bool ruleList(Object? value) =>
+        value is List && value.every((rule) => rule is String && rule.trim().isNotEmpty);
+    if (data.containsKey('rules') && !ruleList(data['rules'])) {
+      throw ArgumentError('Routing rules must be nonempty strings in a list.');
+    }
+    if (data.containsKey('sub-rules')) {
+      final rules = data['sub-rules'];
+      if (rules is! Map || rules.values.any((value) => !ruleList(value))) {
+        throw ArgumentError('Sub-rules must map names to lists of rule strings.');
+      }
+    }
+  }
+
   /// SOCKS-bridge mode only. Keep proxy groups/rules intact, but the Android
   /// service, not arbitrary imported listeners, owns the tunnel and ports.
   String buildRuntimeJson({int socksPort = 10808}) {
     if (socksPort < 1 || socksPort > 65535) throw ArgumentError('Invalid SOCKS port');
     final data = Map<String, dynamic>.from(jsonDecode(jsonEncode(document)) as Map);
+    _validateRoutingShape(data);
     if (data['listeners'] != null || data['script'] != null || data['tunnels'] != null) {
       throw ArgumentError('Custom listeners, tunnels and scripts are not supported by the Android bridge.');
     }

@@ -352,4 +352,82 @@ void main() {
         })}');
   });
 
+
+  test('matched unchanged benchmark ranking reads', () async {
+    const count = 2000;
+    const calls = 100;
+    const repetitions = 7;
+    final root = await Directory.systemTemp.createTemp('bk_ranking_benchmark');
+    Hive.init(root.path);
+    final service = ConfigService(
+        keyStore: MemoryKeyStore(), logger: Logger(level: Level.off));
+    await service.initialize();
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService(),
+        logger: Logger(level: Level.off));
+    try {
+      await controller.initialize();
+      final profiles = List.generate(
+          count,
+          (i) => ConfigParser.parse(
+              'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp')!);
+      controller.allConfigs.value = profiles;
+      controller.testResults.value = {
+        for (var i = 0; i < count; i++)
+          profiles[i].getHash(): TestResult.success(
+              configHash: profiles[i].getHash(),
+              latencyMs: (i * 1979) % count),
+      };
+      List<Config> legacy() => List<Config>.of(controller.visibleConfigs)
+        ..sort((a, b) {
+          final aMs = controller.testResults[a.getHash()]?.latencyMs ?? 1 << 30;
+          final bMs = controller.testResults[b.getHash()]?.latencyMs ?? 1 << 30;
+          return aMs.compareTo(bMs);
+        });
+      final expected = legacy();
+      expect(controller.getBenchmarkConfigs(), expected);
+      int measure(List<Config> Function() action) {
+        final watch = Stopwatch()..start();
+        var rows = 0;
+        for (var i = 0; i < calls; i++) {
+          final ranked = action();
+          rows += ranked.length;
+          if (!identical(ranked.first, expected.first)) {
+            throw StateError('Ranking changed');
+          }
+        }
+        watch.stop();
+        expect(rows, calls * count);
+        return watch.elapsedMicroseconds;
+      }
+
+      measure(legacy);
+      measure(controller.getBenchmarkConfigs);
+      final before = <int>[], after = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          before.add(measure(legacy));
+          after.add(measure(controller.getBenchmarkConfigs));
+        } else {
+          after.add(measure(controller.getBenchmarkConfigs));
+          before.add(measure(legacy));
+        }
+      }
+      stdout.writeln('RANKING_BENCHMARK ${jsonEncode({
+            'scope': 'host Flutter test, unchanged synthetic ranking reads',
+            'profiles': count,
+            'calls': calls,
+            'repetitions': repetitions,
+            'legacy_sort': stats(before),
+            'cached_ranking': stats(after),
+          })}');
+    } finally {
+      controller.onClose();
+      await Hive.close();
+      await root.delete(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
 }

@@ -5,6 +5,8 @@ import 'package:crypto/crypto.dart';
 
 import 'package:blackout_kit_mobile/controllers/config_controller.dart';
 import 'package:blackout_kit_mobile/models/config.dart';
+import 'package:blackout_kit_mobile/models/config_source.dart';
+import 'package:blackout_kit_mobile/models/test_result.dart';
 import 'package:blackout_kit_mobile/services/github_service.dart';
 import 'package:blackout_kit_mobile/services/tester_service.dart';
 import 'package:blackout_kit_mobile/services/config_service.dart';
@@ -126,4 +128,46 @@ void main() {
     expect(snapshot.sourcesByHash[config.getHash()], {'old'});
     expect(snapshot.savedAtByHash, isEmpty);
   });
+
+  test('benchmark ordering cache tracks results and visibility, not Library filters', () async {
+    final controller = ConfigController(
+        configService: service,
+        githubService: GitHubService(),
+        testerService: TesterService());
+    await controller.initialize();
+    try {
+      final a = fixture(1), b = fixture(2), c = fixture(3);
+      controller.allConfigs.value = [a, b, c];
+      controller.sources.value = const [
+        ConfigSource(id: 's1', name: 'Source', owner: 'fixture', repo: 'one'),
+      ];
+      controller.sourceIdsByHash[b.getHash()] = {'s1'};
+      controller.testResults[a.getHash()] =
+          TestResult.success(configHash: a.getHash(), latencyMs: 100);
+      controller.testResults[b.getHash()] =
+          TestResult.success(configHash: b.getHash(), latencyMs: 10);
+      final initial = controller.getBenchmarkConfigs();
+      expect(initial, [b, a, c]);
+      expect(identical(initial, controller.getBenchmarkConfigs()), isTrue);
+      expect(() => initial.clear(), throwsUnsupportedError);
+      controller.searchQuery.value = 'missing';
+      controller.sortBy.value = 'name';
+      controller.visibleConfigLimit.value = 100;
+      expect(identical(initial, controller.getBenchmarkConfigs()), isTrue);
+      expect(controller.visibleConfigLimit.value, 100);
+      controller.testResults[c.getHash()] =
+          TestResult.success(configHash: c.getHash(), latencyMs: 1);
+      expect(controller.getBenchmarkConfigs(), [c, b, a]);
+      controller.sources.value = const [
+        ConfigSource(id: 's1', name: 'Source', owner: 'fixture', repo: 'one',
+            isEnabled: false),
+      ];
+      expect(controller.getBenchmarkConfigs(), [c, a]);
+      controller.allConfigs.value = [a];
+      expect(controller.getBenchmarkConfigs(), [a]);
+    } finally {
+      controller.onClose();
+    }
+  });
+
 }

@@ -14,8 +14,10 @@ by replacing a full sort with a single pass. Equal latency retains the first
 visible profile. Benchmark completion accounting (150 sampled results out of
 2,000 saved results, 100 operations, seven repetitions) improved from
 114.322 ms to 0.754 ms median, while validating the exact returned result
-inventory. These are matched synthetic host medians, not Android rendering
-or device throughput.
+inventory. Cached unchanged benchmark ranking reads (2,000 profiles, 100
+reads, seven repetitions) improved from 254.230 ms to 0.070 ms median;
+ranking is recomputed when visibility or results change. These are matched
+synthetic host medians, not Android rendering or device throughput.
 The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
 (139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
 no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark

@@ -95,6 +95,8 @@ class ConfigController extends GetxController {
   List<Config> _visibleCache = const [];
   int _cachedStatsEpoch = -1;
   Map<String, dynamic> _statsCache = const {};
+  int _cachedBenchmarkEpoch = -1;
+  List<Config> _benchmarkCache = const [];
 
   void _invalidateFilterCache() => _filterEpoch++;
   void _invalidateVisibility() {
@@ -666,6 +668,29 @@ class ConfigController extends GetxController {
     });
 
     return filtered;
+  }
+
+  /// Independent benchmark order, without Library filter/pagination effects.
+  /// Cache unchanged rebuilds while retaining reactive subscriptions on hits.
+  List<Config> getBenchmarkConfigs() {
+    final visible = visibleConfigs;
+    testResults.length;
+    final cacheEnabled = _filterWorkers.isNotEmpty;
+    if (cacheEnabled && _cachedBenchmarkEpoch == _filterEpoch) {
+      return _benchmarkCache;
+    }
+    final sorted = List<Config>.of(visible)
+      ..sort((a, b) {
+        final aMs = testResults[a.getHash()]?.latencyMs ?? (1 << 30);
+        final bMs = testResults[b.getHash()]?.latencyMs ?? (1 << 30);
+        return aMs.compareTo(bMs);
+      });
+    final result = List<Config>.unmodifiable(sorted);
+    if (cacheEnabled) {
+      _benchmarkCache = result;
+      _cachedBenchmarkEpoch = _filterEpoch;
+    }
+    return result;
   }
 
   /// Get top N working configs, lowest latency first

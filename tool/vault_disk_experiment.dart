@@ -1,4 +1,5 @@
 // Synthetic development fixture only. Never point at the production vault.
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -111,6 +112,54 @@ class VaultDiskExperiment {
     return records;
   }
 
+  /// Read and authenticate the exact committed snapshot before returning it.
+  /// Only for the exclusively owned synthetic fixture.
+  Future<List<VaultCipherRecord>> readCommittedRecords({
+    required List<int> key,
+    required String generation,
+  }) async {
+    final directory = _generation(generation);
+    if (await FileSystemEntity.type(directory.path, followLinks: false) !=
+        FileSystemEntityType.directory) {
+      throw const FormatException('Committed fixture missing');
+    }
+    final records = await _records(directory, key, generation);
+    final manifest =
+        await _read(_file(directory, 'manifest.bin'), _maxMetadata);
+    final commit = await _read(_file(directory, 'commit.bin'), _maxMetadata);
+    await _verifyFiles(directory, records.length, committed: true);
+    if (await _codec.inspect(
+            key: key,
+            generation: generation,
+            records: records,
+            manifest: manifest,
+            commit: commit,
+            expectCommitted: true) !=
+        VaultGenerationState.committed) {
+      throw const FormatException('Committed fixture authentication failed');
+    }
+    return records;
+  }
+
+  Future<void> _verifyFiles(Directory directory, int count,
+      {required bool committed}) async {
+    final expected = {
+      'inventory.bin',
+      'manifest.bin',
+      for (var i = 0; i < count; i++) 'record-$i.bin',
+      if (committed) 'commit.bin',
+    };
+    await for (final entity in directory.list(followLinks: false)) {
+      final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
+      if (!expected.remove(name) || entity is! File) {
+        throw const FormatException('Unexpected fixture file');
+      }
+    }
+    if (expected.isNotEmpty) {
+      throw const FormatException('Missing fixture file');
+    }
+  }
+
   Future<VaultGenerationState> inspect({
     required List<int> key,
     required String generation,
@@ -137,20 +186,7 @@ class VaultDiskExperiment {
       final commit = markerKind == FileSystemEntityType.notFound
           ? null
           : await _read(marker, _maxMetadata);
-      final expected = {
-        'inventory.bin',
-        'manifest.bin',
-        for (var i = 0; i < records.length; i++) 'record-$i.bin',
-        if (commit != null) 'commit.bin',
-      };
-      // Refuse unknown objects rather than silently ignoring a partial write.
-      await for (final entity in directory.list(followLinks: false)) {
-        final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).last;
-        if (!expected.remove(name) || entity is! File) {
-          return VaultGenerationState.locked;
-        }
-      }
-      if (expected.isNotEmpty) return VaultGenerationState.locked;
+      await _verifyFiles(directory, records.length, committed: commit != null);
       return await _codec.inspect(
           key: key,
           generation: generation,
@@ -167,7 +203,7 @@ class VaultDiskExperiment {
     required List<int> key,
     required String generation,
     required List<VaultCipherRecord> records,
-    void Function(VaultDiskBoundary)? checkpoint,
+    FutureOr<void> Function(VaultDiskBoundary)? checkpoint,
   }) async {
     if (_busy) throw StateError('Fixture writer already active');
     _busy = true;
@@ -223,9 +259,9 @@ class VaultDiskExperiment {
         await _write(directory, 'record-$i.bin', snapshot[i].envelope);
       }
       await _write(directory, 'inventory.bin', inventory);
-      checkpoint?.call(VaultDiskBoundary.recordsFlushed);
+      await checkpoint?.call(VaultDiskBoundary.recordsFlushed);
       await _write(directory, 'manifest.bin', manifest);
-      checkpoint?.call(VaultDiskBoundary.manifestFlushed);
+      await checkpoint?.call(VaultDiskBoundary.manifestFlushed);
       final readback = await _records(directory, secret, generation);
       final storedManifest =
           await _read(_file(directory, 'manifest.bin'), _maxMetadata);
@@ -241,9 +277,9 @@ class VaultDiskExperiment {
           generation: generation,
           records: readback,
           manifest: storedManifest);
-      checkpoint?.call(VaultDiskBoundary.readbackVerified);
+      await checkpoint?.call(VaultDiskBoundary.readbackVerified);
       await _write(directory, 'commit.bin', commit);
-      checkpoint?.call(VaultDiskBoundary.commitFlushed);
+      await checkpoint?.call(VaultDiskBoundary.commitFlushed);
       if (await inspect(
               key: secret, generation: generation, expectCommitted: true) !=
           VaultGenerationState.committed) {

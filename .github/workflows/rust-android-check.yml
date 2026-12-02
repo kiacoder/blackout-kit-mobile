@@ -9,6 +9,11 @@ on:
     # suite + Android cross-build on every release tag.
     tags:
       - 'v*'
+  pull_request:
+    branches: [main, develop, 'docs/release-catalog-refresh']
+    paths:
+      - 'native/blackout-core/**'
+      - '.github/workflows/rust-android-check.yml'
   workflow_dispatch:
 
 permissions:

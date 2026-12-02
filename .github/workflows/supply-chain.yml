@@ -3,7 +3,7 @@ on:
   push:
     branches: [main, 'arena/**']
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
   schedule:
     - cron: '27 4 * * 2'
   workflow_dispatch:

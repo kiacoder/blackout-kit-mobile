@@ -2,7 +2,7 @@ import codecs
 import copy
 import unittest
 
-from tool.mihomo_performance_report import PROTOCOLS, decode_log, summarize_run
+from tool.mihomo_performance_report import PROTOCOLS, active_cpu_summary, decode_log, summarize_run
 
 HASH = "a" * 64
 
@@ -65,6 +65,61 @@ class MihomoPerformanceReportTests(unittest.TestCase):
         ):
             with self.assertRaises(ValueError):
                 summarize_run(chr(10).join(invalid), resources, HASH, workload)
+
+    def test_long_workload_has_distinct_bytes_markers_and_time_bounds(self):
+        lines, resources = fixture()
+        long_lines = []
+        start = 10000000000
+        for line in lines:
+            if line.startswith("MIHOMO_PERF_SAMPLE"):
+                line = line.replace("MIHOMO_PERF_", "MIHOMO_LONG_").replace("1048576", "8388608")
+                line += f" start_ns={start} end_ns={start + 1000000000}"
+                start += 2000000000
+            elif line == "MIHOMO_PERF_PASS":
+                line = "MIHOMO_LONG_PASS"
+            elif line == "BULK_FIXTURE_PASS":
+                line = "LONG_FIXTURE_PASS"
+            long_lines.append(line)
+        result = summarize_run(chr(10).join(long_lines), resources, HASH, "long")
+        self.assertEqual(result["workload_bytes_per_direction"], 8388608)
+        self.assertAlmostEqual(result["measurements"]["direct"]["median_echo_payload_mbps"], 67.108864)
+        for invalid in (
+            long_lines + ["BULK_FIXTURE_PASS"],
+            [line.replace("end_ns=11000000000", "end_ns=11000000001") for line in long_lines],
+            [line.replace("bytes=8388608", "bytes=1048576") for line in long_lines],
+            [line.replace("start_ns=12000000000 end_ns=13000000000",
+                          "start_ns=10500000000 end_ns=11500000000") for line in long_lines],
+        ):
+            with self.assertRaises(ValueError):
+                summarize_run(chr(10).join(invalid), resources, HASH, "long")
+
+    def test_active_cpu_requires_full_overlapping_windows(self):
+        _, resources = fixture()
+        resources.update(cpu_method="top-window", cpu_window_seconds=2,
+                         cpu_clock="device-boottime-conservative")
+        second = 1000000000
+        resources["samples"] = [
+            {"cpu_start_ns": start * second, "cpu_end_ns": (start + 2) * second,
+             "cpu_percent": value, "inventory_stable": True, "process_count": 2}
+            for start, value in ((8, 99), (12, 3), (16, 5), (21, 7), (26, 99), (32, 99))
+        ]
+        intervals = [{"start_ns": 10 * second, "end_ns": 24 * second}]
+        result = active_cpu_summary(resources, HASH, intervals)
+        self.assertEqual(result["samples"], 3)
+        self.assertEqual(result["median"], 5)
+        resources["samples"][2]["inventory_stable"] = False
+        self.assertIsNone(active_cpu_summary(resources, HASH, intervals)["median"])
+        resources["samples"][1]["cpu_start_ns"] = 10 * second
+        self.assertEqual(active_cpu_summary(resources, HASH, intervals)["samples"], 2)
+        for key, value in (("cpu_clock", "host"), ("installed_apk_sha256", "b"*64)):
+            invalid = copy.deepcopy(resources)
+            invalid[key] = value
+            with self.assertRaises(ValueError):
+                active_cpu_summary(invalid, HASH, intervals)
+        invalid = copy.deepcopy(resources)
+        invalid["samples"][1]["cpu_start_ns"] = 7 * second
+        with self.assertRaises(ValueError):
+            active_cpu_summary(invalid, HASH, intervals)
 
     def test_explicit_cpu_window_metadata(self):
         lines, resources = fixture()

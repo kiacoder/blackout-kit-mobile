@@ -317,7 +317,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
 
     // Fixed 1 MiB synthetic echo, three matched repeats. The direct baseline
     // uses the same local SOCKS fixture, not an external server.
-    static String performanceProbe(Context context, boolean tunneled, boolean pipelined) throws Exception {
+    static String performanceProbe(Context context, boolean tunneled, boolean pipelined, boolean longRun) throws Exception {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
         long networkDeadline = SystemClock.elapsedRealtime() + 8000;
         boolean matched = false;
@@ -335,20 +335,23 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         for (int i = 0; i < chunk.length; i++) chunk[i] = (byte) i;
         byte[] echoed = new byte[chunk.length];
         StringBuilder report = new StringBuilder();
+        int port = longRun ? 41007 : 41006;
+        int chunks = longRun ? 512 : 64;
+        long echoLimit = longRun ? 45000000000L : 15000000000L;
         for (int run = 0; run < 3; run++) {
             try (Socket socket = new Socket()) {
                 socket.setSoTimeout(5000);
                 socket.setTcpNoDelay(true);
                 long started = SystemClock.elapsedRealtimeNanos();
                 socket.connect(new InetSocketAddress(tunneled ? "192.0.2.80" : "10.0.2.2",
-                        tunneled ? 41006 : 11940), 5000);
+                        tunneled ? port : 11940), 5000);
                 DataInputStream input = new DataInputStream(socket.getInputStream());
                 java.io.OutputStream output = socket.getOutputStream();
                 if (!tunneled) {
                     output.write(new byte[] {5, 1, 0});
                     requirePerformance(input.readUnsignedByte() == 5 && input.readUnsignedByte() == 0, "socks-auth");
                     output.write(new byte[] {5, 1, 0, 1, (byte)192, 0, 2, 80,
-                            (byte)(41006 >> 8), (byte)41006});
+                            (byte)(port >> 8), (byte)port});
                     byte[] response = new byte[10];
                     input.readFully(response);
                     requirePerformance(response[0] == 5 && response[1] == 0 && response[3] == 1, "socks-connect");
@@ -357,21 +360,26 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 // Keep the accepted stop-and-wait workload unchanged. The
                 // distinct 128 KiB window reduces application round trips
                 // while preserving the same bytes and local fixture.
-                int window = pipelined ? 8 : 1;
-                for (int i = 0; i < 64; i += window) {
-                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < 15000000000L, "echo-deadline");
+                int window = pipelined || longRun ? 8 : 1;
+                for (int i = 0; i < chunks; i += window) {
+                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < echoLimit, "echo-deadline");
                     for (int j = 0; j < window; j++) output.write(chunk);
                     for (int j = 0; j < window; j++) {
                         input.readFully(echoed);
                         requirePerformance(Arrays.equals(chunk, echoed), "echo-integrity");
                     }
-                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < 15000000000L, "echo-deadline");
+                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < echoLimit, "echo-deadline");
                 }
                 long end = SystemClock.elapsedRealtimeNanos();
-                report.append(pipelined ? "MIHOMO_PIPE_SAMPLE mode=" : "MIHOMO_PERF_SAMPLE mode=")
+                report.append(longRun ? "MIHOMO_LONG_SAMPLE mode="
+                        : pipelined ? "MIHOMO_PIPE_SAMPLE mode=" : "MIHOMO_PERF_SAMPLE mode=")
                         .append(tunneled ? "tunnel" : "direct")
-                        .append(" bytes=1048576 connect_ns=").append(ready - started)
-                        .append(" echo_ns=").append(end - ready).append('\n');
+                        .append(" bytes=").append(chunks * chunk.length)
+                        .append(" connect_ns=").append(ready - started)
+                        .append(" echo_ns=").append(end - ready);
+                // Device BOOTTIME bounds for validating overlapping CPU windows.
+                if (longRun) report.append(" start_ns=").append(ready).append(" end_ns=").append(end);
+                report.append('\n');
             }
         }
         return report.toString();
@@ -388,11 +396,13 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
         try {
             try (Socket socket = new Socket()) {
                 socket.connect(new InetSocketAddress(target, 41004), 5000);
-                stage = family + "-tcp-echo";
+                stage = family + "-tcp-write";
                 socket.setSoTimeout(5000);
                 socket.getOutputStream().write(payload);
+                stage = family + "-tcp-read";
                 byte[] returned = new byte[payload.length];
                 new DataInputStream(socket.getInputStream()).readFully(returned);
+                stage = family + "-tcp-integrity";
                 require(Arrays.equals(payload, returned));
             }
             stage = family + "-udp-echo";

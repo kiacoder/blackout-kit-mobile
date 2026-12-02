@@ -9,12 +9,30 @@ function Assert-MihomoProbeResult([string[]]$Lines, [string]$PassMarker) {
 }
 
 function Assert-MihomoPerformanceSamples([string[]]$Lines, [ValidateSet('direct','tunnel')][string]$Mode,
-        [switch]$Pipelined) {
-    $marker = if ($Pipelined) { 'MIHOMO_PIPE_SAMPLE' } else { 'MIHOMO_PERF_SAMPLE' }
-    $pattern = "^$marker mode=$Mode bytes=1048576 connect_ns=[1-9][0-9]* echo_ns=[1-9][0-9]*$"
+        [switch]$Pipelined, [switch]$LongRun) {
+    if ($Pipelined -and $LongRun) { throw 'Choose one workload' }
+    $marker = if ($LongRun) { 'MIHOMO_LONG_SAMPLE' } elseif ($Pipelined) { 'MIHOMO_PIPE_SAMPLE' } else { 'MIHOMO_PERF_SAMPLE' }
+    $bytes = if ($LongRun) { 8388608 } else { 1048576 }
+    $suffix = if ($LongRun) { ' start_ns=[1-9][0-9]{0,17} end_ns=[1-9][0-9]{0,17}' } else { '' }
+    $pattern = "^$marker mode=$Mode bytes=$bytes connect_ns=[1-9][0-9]* echo_ns=[1-9][0-9]*$suffix$"
     if (@($Lines | Where-Object { $_ -cmatch $pattern }).Count -ne 3 -or
-        @($Lines | Where-Object { $_ -match '^MIHOMO_(PERF|PIPE)_SAMPLE ' }).Count -ne 3) {
+        @($Lines | Where-Object { $_ -match '^MIHOMO_(PERF|PIPE|LONG)_SAMPLE ' }).Count -ne 3) {
         throw 'Performance sample inventory invalid'
+    }
+    if ($LongRun) {
+        $priorEnd = [long]0
+        foreach ($line in @($Lines | Where-Object { $_ -cmatch $pattern })) {
+            if ($line -cnotmatch ' echo_ns=([1-9][0-9]{0,14}) start_ns=([1-9][0-9]{0,17}) end_ns=([1-9][0-9]{0,17})$') {
+                throw 'Long sample timing invalid'
+            }
+            $elapsed = [long]$Matches[1]
+            $start = [long]$Matches[2]
+            $end = [long]$Matches[3]
+            if ($elapsed -ge 45000000000 -or $end - $start -ne $elapsed -or $start -lt $priorEnd) {
+                throw 'Long sample timing inconsistent'
+            }
+            $priorEnd = $end
+        }
     }
 }
 
@@ -84,6 +102,13 @@ function Get-MihomoProbeFailureSummary([string[]]$Lines) {
             $stage = $Matches[1]
             break
         }
+    }
+    # Only one exact, allowlisted independent payload failure may supplement
+    # the summary. Never attach exception messages or arbitrary endpoint text.
+    $payload = @($Lines | Where-Object { $_ -cmatch '^OPENVPN_CANDIDATE_FAIL phase=mihomo-probe type=PayloadFailure stage=(ipv4|ipv6)-(tcp-connect|tcp-echo|tcp-write|tcp-read|tcp-integrity|udp-echo|dns-a|dns-aaaa) category=(SocketException|SocketTimeoutException|ConnectException|PortUnreachableException|EOFException|InterruptedIOException|IOException|AssertionError) errno=(-1|[0-9]{1,3})$' })
+    if ($payload.Count -eq 1) {
+        $detail = $payload[0] -creplace '^OPENVPN_CANDIDATE_FAIL phase=mihomo-probe type=PayloadFailure ', ''
+        return "code=$code kind=$kind $detail"
     }
     "code=$code kind=$kind stage=$stage"
 }

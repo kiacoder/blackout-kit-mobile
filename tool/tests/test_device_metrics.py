@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from tool.device_metrics import (
     parse_battery, parse_cpu, parse_memory, summarize,
-    parse_package_uid, parse_uid_processes, parse_pid_cpu, parse_top_cpu, sample_uid,
+    parse_package_uid, parse_uid_processes, parse_pid_cpu, parse_top_cpu, sample_uid, device_uptime_ns,
     verify_installed_apk, parse_single_process_memory, verify_package_uid, main,
 )
 
@@ -98,6 +98,31 @@ class DeviceMetricsTest(unittest.TestCase):
         self.assertEqual(result["pss_kib"], 300)
         reader.assert_any_call("adb", "fixture", "shell", "top", "-b", "-n", "2",
                                "-d", "2", "-p", "100,101", "-o", "PID,%CPU")
+
+    def test_device_uptime_uses_integer_centiseconds(self):
+        with patch("tool.device_metrics.read", return_value="123.45 88.99"):
+            self.assertEqual(device_uptime_ns("adb", "fixture"), 123450000000)
+        for raw in ("nan 0.00", "1.1 2.00", "12.34", "-1.00 2.00"):
+            with patch("tool.device_metrics.read", return_value=raw):
+                with self.assertRaises(ValueError):
+                    device_uptime_ns("adb", "fixture")
+
+    def test_cpu_window_bounds_are_conservative(self):
+        inventory = "UID PID NAME" + chr(10) + "10042 100 app" + chr(10) + "10042 101 native"
+        raw = chr(10).join(["PID %CPU", "100 0.0", "101 0.0",
+                           "PID %CPU", "100 2.0", "101 3.0"])
+        replies = [inventory, "TOTAL PSS: 100", "TOTAL PSS: 200",
+                   "100.00 90.00", raw, "102.01 92.00", inventory, "level: 75"]
+        with patch("tool.device_metrics.read", side_effect=replies):
+            result = sample_uid("adb", "fixture", 10042, "top-window", True)
+        self.assertEqual(result["cpu_percent"], 5.0)
+        self.assertEqual(result["cpu_start_ns"], 100000000000)
+        self.assertEqual(result["cpu_end_ns"], 102020000000)
+        replies[5] = "100.01 90.01"
+        with patch("tool.device_metrics.read", side_effect=replies):
+            result = sample_uid("adb", "fixture", 10042, "top-window", True)
+        self.assertIsNone(result["cpu_percent"])
+        self.assertEqual(result["pss_kib"], 300)
 
     def test_top_window_preserves_memory_on_unavailable_cpu(self):
         inventory = "UID PID NAME" + chr(10) + "10042 100 app" + chr(10) + "10042 101 native"

@@ -9,18 +9,63 @@ import statistics
 from pathlib import Path
 
 SAMPLE = re.compile(
-    r"MIHOMO_(PERF|PIPE)_SAMPLE mode=(direct|tunnel) bytes=1048576 "
+    r"MIHOMO_(PERF|PIPE|LONG)_SAMPLE mode=(direct|tunnel) bytes=(1048576|8388608) "
     r"connect_ns=([1-9][0-9]{0,14}) echo_ns=([1-9][0-9]{0,14})"
+    r"(?: start_ns=([1-9][0-9]{0,17}) end_ns=([1-9][0-9]{0,17}))?"
 )
 PROTOCOLS = ("TCP", "UDP", "DNS", "AAAA", "TCP6", "UDP6", "DNS6", "AAAA6")
 
 
+def active_cpu_summary(candidates, expected_hash, intervals):
+    """Only windows fully enclosed by verified tunnel echo intervals count."""
+    if (not isinstance(candidates, dict)
+            or candidates.get("installed_apk_sha256") != expected_hash
+            or candidates.get("scenario") != "connected"
+            or candidates.get("package") != "com.blackoutkit.vpn.mihomotest"
+            or candidates.get("device_abi") != "x86_64"
+            or candidates.get("scope") != "visible user-0 app UID processes; stable inventory required"
+            or candidates.get("cpu_method") != "top-window"
+            or candidates.get("cpu_window_seconds") != 2
+            or candidates.get("cpu_clock") != "device-boottime-conservative"):
+        raise ValueError("Invalid active CPU identity or clock")
+    rows = candidates.get("samples")
+    if not isinstance(rows, list) or len(rows) != 6:
+        raise ValueError("Invalid concurrent sample inventory")
+    accepted = []
+    previous_end = 0
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("Malformed concurrent sample")
+        start, end = row.get("cpu_start_ns"), row.get("cpu_end_ns")
+        if start is None and end is None:
+            continue
+        if (type(start) is not int or type(end) is not int or start < previous_end
+                or end - start < 1900000000 or end - start > 10000000000):
+            raise ValueError("Invalid concurrent sample timing")
+        previous_end = end
+        value = row.get("cpu_percent")
+        count = row.get("process_count")
+        if (row.get("inventory_stable") is not True or type(count) is not int
+                or not 2 <= count <= 16 or value is None):
+            continue
+        if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+            raise ValueError("Invalid concurrent CPU value")
+        if any(start >= span["start_ns"] and end <= span["end_ns"] for span in intervals):
+            accepted.append(value)
+    return {"samples": len(accepted), "median": statistics.median(accepted) if len(accepted) >= 3 else None,
+            "method": "top-window", "window_seconds": 2}
+
+
 def summarize_run(log, resources, expected_hash, workload="sequential"):
-    if workload not in ("sequential", "pipelined"):
+    kinds = {"sequential": "PERF", "pipelined": "PIPE", "long": "LONG"}
+    if workload not in kinds:
         raise ValueError("Unsupported workload")
-    sample_kind = "PIPE" if workload == "pipelined" else "PERF"
+    sample_kind = kinds[workload]
     pass_marker = f"MIHOMO_{sample_kind}_PASS"
-    other_marker = "MIHOMO_PERF_PASS" if workload == "pipelined" else "MIHOMO_PIPE_PASS"
+    other_markers = {f"MIHOMO_{kind}_PASS" for kind in kinds.values()} - {pass_marker}
+    payload_bytes = 8388608 if workload == "long" else 1048576
+    fixture_marker = "LONG_FIXTURE_PASS" if workload == "long" else "BULK_FIXTURE_PASS"
+    other_fixture = "BULK_FIXTURE_PASS" if workload == "long" else "LONG_FIXTURE_PASS"
     lines = [line.strip() for line in log.splitlines()]
     required = ("MIHOMO_ANDROID_PROBE_PASS", "MIHOMO_ANDROID_SERVICE_PASS",
                 "MIHOMO_CONNECTED_PSS_PASS", "MIHOMO_ANDROID_ACCEPTANCE_PASS")
@@ -39,7 +84,8 @@ def summarize_run(log, resources, expected_hash, workload="sequential"):
            or line.startswith(("MIHOMO_ANDROID_SERVICE_FAIL", "OPENVPN_CANDIDATE_FAIL"))
            for line in lines):
         raise ValueError("Failed instrumentation or cleanup")
-    if (lines.count(pass_marker) != 2 or other_marker in lines or lines.count("BULK_FIXTURE_PASS") != 6
+    if (lines.count(pass_marker) != 2 or other_markers.intersection(lines)
+            or lines.count(fixture_marker) != 6 or other_fixture in lines
             or "BULK_FIXTURE_MISMATCH" in lines):
         raise ValueError("Matched workload markers invalid")
     if any(lines.count(f"{protocol}_FIXTURE_PASS") < 2 for protocol in PROTOCOLS):
@@ -47,18 +93,30 @@ def summarize_run(log, resources, expected_hash, workload="sequential"):
     samples = {"direct": [], "tunnel": []}
     modes = []
     for line in lines:
-        if not line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE")):
+        if not line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE", "MIHOMO_LONG_SAMPLE")):
             continue
         match = SAMPLE.fullmatch(line)
         if not match:
             raise ValueError("Malformed workload sample")
-        kind, mode, connect, echo = match.groups()
-        if kind != sample_kind:
+        kind, mode, size, connect, echo, start, end = match.groups()
+        if kind != sample_kind or int(size) != payload_bytes:
             raise ValueError("Mixed workload sample")
+        row = {"connect_ns": int(connect), "echo_ns": int(echo)}
+        if workload == "long":
+            if (start is None or end is None or int(end) - int(start) != int(echo)
+                    or int(echo) >= 45000000000):
+                raise ValueError("Invalid long workload timing")
+            row.update(start_ns=int(start), end_ns=int(end))
+            if samples[mode] and row["start_ns"] < samples[mode][-1]["end_ns"]:
+                raise ValueError("Overlapping workload samples")
+        elif start is not None or end is not None:
+            raise ValueError("Unexpected workload timing")
         modes.append(mode)
-        samples[mode].append({"connect_ns": int(connect), "echo_ns": int(echo)})
+        samples[mode].append(row)
     if modes != ["direct"] * 3 + ["tunnel"] * 3:
         raise ValueError("Matched sample inventory invalid")
+    if workload == "long" and samples["tunnel"][0]["start_ns"] < samples["direct"][-1]["end_ns"]:
+        raise ValueError("Workload mode timing overlaps")
     expected_blocks = [
         [pass_marker],
         ["MIHOMO_ANDROID_PROBE_PASS"],
@@ -67,7 +125,7 @@ def summarize_run(log, resources, expected_hash, workload="sequential"):
     ]
     blocks, block = [], []
     for line in lines:
-        if line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE")):
+        if line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE", "MIHOMO_LONG_SAMPLE")):
             block.append(SAMPLE.fullmatch(line).group(2))
         elif line in (pass_marker, "MIHOMO_ANDROID_PROBE_PASS", "MIHOMO_ANDROID_SERVICE_PASS"):
             block.append(line)
@@ -116,14 +174,18 @@ def summarize_run(log, resources, expected_hash, workload="sequential"):
             "samples": rows,
             "median_connect_ms": statistics.median(row["connect_ns"] for row in rows) / 1e6,
             "median_echo_ms": median_echo / 1e6,
-            "median_echo_payload_mbps": 1048576 * 8 * 1000 / median_echo,
+            "median_echo_payload_mbps": payload_bytes * 8 * 1000 / median_echo,
         }
+    active = None
+    if workload == "long" and "active_candidates" in resources:
+        active = active_cpu_summary(resources["active_candidates"], expected_hash, samples["tunnel"])
     return {
+        "active_cpu_percent": active,
         "scope": "accepted synthetic x86-64 emulator fixture; not a physical-device benchmark",
         "engine_apk_sha256": expected_hash,
         "workload": workload,
-        "window_bytes": 131072 if workload == "pipelined" else 16384,
-        "workload_bytes_per_direction": 1048576,
+        "window_bytes": 16384 if workload == "sequential" else 131072,
+        "workload_bytes_per_direction": payload_bytes,
         "measurements": measurements,
         "connected_pss_kib": {"samples": pss, "median": statistics.median(pss)},
         "connected_cpu_percent": {"samples": len(cpu),
@@ -147,7 +209,7 @@ def main():
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--engine-apk-sha256", required=True)
-    parser.add_argument("--workload", choices=("sequential", "pipelined"), default="sequential")
+    parser.add_argument("--workload", choices=("sequential", "pipelined", "long"), default="sequential")
     args = parser.parse_args()
     # Windows PowerShell Tee-Object commonly emits UTF-16LE with BOM.
     log_bytes = args.log.read_bytes()

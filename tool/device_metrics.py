@@ -167,7 +167,17 @@ def verify_installed_apk(adb, serial, package, expected):
         raise ValueError("Installed APK hash mismatch")
 
 
-def sample_uid(adb, serial, uid, cpu_method="dumpsys"):
+def device_uptime_ns(adb, serial):
+    # Linux uptime and Android elapsedRealtimeNanos share the boot-time clock.
+    # Uptime is printed to centiseconds; callers use conservative bounds.
+    raw = read(adb, serial, "shell", "cat", "/proc/uptime").split()
+    if len(raw) != 2 or not re.fullmatch(r"[0-9]{1,9}[.][0-9]{2}", raw[0]):
+        raise ValueError("Unsupported device uptime")
+    seconds, fraction = raw[0].split(".")
+    return int(seconds) * 1000000000 + int(fraction) * 10000000
+
+
+def sample_uid(adb, serial, uid, cpu_method="dumpsys", capture_cpu_window=False):
     """Measure all visible processes sharing the selected UID, including children."""
     record = {"elapsed_monotonic_s": time.monotonic(),
               "pss_kib": None, "cpu_percent": None, "process_count": None,
@@ -185,7 +195,14 @@ def sample_uid(adb, serial, uid, cpu_method="dumpsys"):
             for pid in before
         ]
         try:
+            start = device_uptime_ns(adb, serial) if capture_cpu_window else None
             cpu = measure_uid_cpu(adb, serial, before, cpu_method)
+            if capture_cpu_window:
+                end = device_uptime_ns(adb, serial) + 10000000
+                if end - start < 1900000000:
+                    raise ValueError("CPU window too short")
+                record["cpu_start_ns"] = start
+                record["cpu_end_ns"] = end
         except (ValueError, subprocess.SubprocessError, OSError):
             # An unsupported CPU source does not erase a valid PSS measurement.
             cpu = None
@@ -225,11 +242,15 @@ def main():
                         help="Expected single installed APK hash for UID mode")
     parser.add_argument("--cpu-method", choices=CPU_METHODS, default="dumpsys",
                         help="Use two targeted top frames for an explicit private UID CPU window")
+    parser.add_argument("--capture-cpu-window", action="store_true",
+                        help="Record conservative device boot-time bounds around targeted CPU sampling")
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--interval", type=int, default=5)
     args = parser.parse_args()
     if not 1 <= args.samples <= 120 or not 5 <= args.interval <= 60:
         parser.error("Use 1–120 samples and a 5–60 second interval")
+    if args.capture_cpu_window and (not args.uid_processes or args.cpu_method != "top-window"):
+        parser.error("CPU clock bounds require private targeted CPU windows")
     if args.cpu_method != "dumpsys" and not args.uid_processes:
         parser.error("Targeted CPU windows require private UID mode")
     if read(args.adb, args.serial, "get-state").strip() != "device":
@@ -255,7 +276,8 @@ def main():
     readings = []
     start = time.monotonic()
     for index in range(args.samples):
-        record = (sample_uid(args.adb, args.serial, uid, cpu_method=args.cpu_method) if uid is not None
+        record = (sample_uid(args.adb, args.serial, uid, cpu_method=args.cpu_method,
+                             capture_cpu_window=args.capture_cpu_window) if uid is not None
                   else sample(args.adb, args.serial, args.package))
         record["elapsed_monotonic_s"] = round(record["elapsed_monotonic_s"] - start, 3)
         readings.append(record)
@@ -272,6 +294,7 @@ def main():
         "installed_apk_sha256": expected,
         "device_abi": read(args.adb, args.serial, "shell", "getprop", "ro.product.cpu.abi").strip(),
         "api": read(args.adb, args.serial, "shell", "getprop", "ro.build.version.sdk").strip(),
+        "cpu_clock": "device-boottime-conservative" if args.capture_cpu_window else None,
         "cpu_method": args.cpu_method,
         "cpu_window_seconds": CPU_WINDOW_SECONDS if args.cpu_method == "top-window" else None,
         "samples": readings, "pss_kib": summarize(readings, "pss_kib"),

@@ -111,4 +111,25 @@ Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -InstallTi
 Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -InstallTimeoutSeconds 59 }
 Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -AlreadyInstalled -InstallTimeoutSeconds 180 }
 Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -Pipelined }
+$longSamples = @(
+    'MIHOMO_LONG_SAMPLE mode=direct bytes=8388608 connect_ns=100 echo_ns=200 start_ns=1000 end_ns=1200',
+    'MIHOMO_LONG_SAMPLE mode=direct bytes=8388608 connect_ns=110 echo_ns=210 start_ns=1300 end_ns=1510',
+    'MIHOMO_LONG_SAMPLE mode=direct bytes=8388608 connect_ns=120 echo_ns=220 start_ns=1600 end_ns=1820'
+)
+Assert-MihomoPerformanceSamples $longSamples 'direct' -LongRun
+$count++
+Expect-Refusal { Assert-MihomoPerformanceSamples $longSamples 'direct' }
+Expect-Refusal { Assert-MihomoPerformanceSamples $pipeSamples 'direct' -LongRun }
+Expect-Refusal { Assert-MihomoPerformanceSamples $longSamples 'direct' -LongRun -Pipelined }
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -LongRun }
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -DirectTun -Performance -LongRun -Pipelined -MetricsOutput fixture -EngineApkSha256 ('a'*64) -AlreadyInstalled }
+Expect-Refusal { Assert-MihomoPerformanceSamples ($longSamples -replace 'end_ns=1200','end_ns=1201') 'direct' -LongRun }
+Expect-Refusal { Assert-MihomoPerformanceSamples ($longSamples -replace 'start_ns=1300 end_ns=1510','start_ns=1100 end_ns=1310') 'direct' -LongRun }
+$failure = 'OPENVPN_CANDIDATE_FAIL phase=mihomo-probe type=PayloadFailure stage=ipv4-tcp-read category=SocketException errno=-1'
+if ((Get-MihomoProbeFailureSummary @($failure,'INSTRUMENTATION_CODE: 0')) -cne 'code=0 kind=unclassified stage=ipv4-tcp-read category=SocketException errno=-1') { throw 'Payload detail missing' }
+$count++
+if ((Get-MihomoProbeFailureSummary @(($failure -replace 'SocketException','synthetic-secret'),'INSTRUMENTATION_CODE: 0')) -cne 'code=0 kind=unclassified stage=unknown') { throw 'Unapproved payload category escaped' }
+$count++
+if ((Get-MihomoProbeFailureSummary @($failure,$failure,'INSTRUMENTATION_CODE: 0')) -cne 'code=0 kind=unclassified stage=unknown') { throw 'Ambiguous payload evidence accepted' }
+$count++
 Write-Output "MIHOMO_PROBE_RESULT_TESTS_PASS $count"

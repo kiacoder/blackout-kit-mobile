@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover,
-      [string]$ApkDirectory, [switch]$NonStreamingInstall, [switch]$Performance, [switch]$Pipelined, [string]$MetricsOutput,
+      [string]$ApkDirectory, [switch]$NonStreamingInstall, [switch]$Performance, [switch]$Pipelined, [switch]$LongRun, [string]$MetricsOutput,
       [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$EngineApkSha256,
       [ValidateRange(60,240)][int]$InstallTimeoutSeconds = 120)
 $ErrorActionPreference = 'Stop'
@@ -17,7 +17,8 @@ if ($DirectTun -and !$AlreadyInstalled -and !$ApkDirectory) { throw 'Direct mode
 if ($Performance -and (!$DirectTun -or $Hold -or $Handover -or !$MetricsOutput -or !$EngineApkSha256)) {
     throw 'Performance requires normal direct mode, a new metrics path and the expected engine APK hash'
 }
-if ($Pipelined -and !$Performance) { throw 'Pipelined requires Performance' }
+if (($Pipelined -or $LongRun) -and !$Performance) { throw 'Extended workload requires Performance' }
+if ($Pipelined -and $LongRun) { throw 'Choose one workload' }
 if (!$Performance -and ($MetricsOutput -or $EngineApkSha256)) { throw 'Metrics options require Performance' }
 if ($Performance -and (Test-Path -LiteralPath $MetricsOutput)) { throw 'Metrics output already exists' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -146,11 +147,12 @@ try {
         }
     }
     function Invoke-PerformanceProbe([ValidateSet('direct','tunnel')][string]$mode) {
-        $prefix = if ($Pipelined) { 'mihomo-pipe' } else { 'mihomo-perf' }
-        $pass = if ($Pipelined) { 'MIHOMO_PIPE_PASS' } else { 'MIHOMO_PERF_PASS' }
-        $output = @(Invoke-BoundedProbe "$prefix-$mode" 65 $pass)
+        $prefix = if ($LongRun) { 'mihomo-long' } elseif ($Pipelined) { 'mihomo-pipe' } else { 'mihomo-perf' }
+        $pass = if ($LongRun) { 'MIHOMO_LONG_PASS' } elseif ($Pipelined) { 'MIHOMO_PIPE_PASS' } else { 'MIHOMO_PERF_PASS' }
+        $deadline = if ($LongRun) { 170 } else { 65 }
+        $output = @(Invoke-BoundedProbe "$prefix-$mode" $deadline $pass)
         $output
-        Assert-MihomoPerformanceSamples $output $mode -Pipelined:$Pipelined
+        Assert-MihomoPerformanceSamples $output $mode -Pipelined:$Pipelined -LongRun:$LongRun
     }
     if ($Performance) { Invoke-PerformanceProbe 'direct' }
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
@@ -176,7 +178,27 @@ try {
         throw
     }
     if ($Performance) {
-        Invoke-PerformanceProbe 'tunnel'
+        $activeReport = $null
+        if ($LongRun) {
+            # Collect candidate windows concurrently, then validate actual
+            # overlap against device BOOTTIME payload intervals offline.
+            $sampleJob = Start-Job -ScriptBlock { param($script,$exe,$serial,$package,$hash)
+                & python $script --adb $exe --serial $serial --package $package --disposable-emulator --uid-processes --expected-apk-sha256 $hash --scenario connected --samples 6 --interval 5 --cpu-method top-window --capture-cpu-window
+                if ($LASTEXITCODE -ne 0) { throw 'Concurrent metrics collection failed' }
+            } -ArgumentList (Join-Path $root 'tool\device_metrics.py'),$adb,$Serial,$engine,$EngineApkSha256
+            try {
+                Invoke-PerformanceProbe 'tunnel'
+                if (!(Wait-Job $sampleJob -Timeout 90)) { throw 'Concurrent metrics deadline exceeded' }
+                $active = @(Receive-Job $sampleJob)
+                if ($sampleJob.State -ne 'Completed') { throw 'Concurrent metrics job failed' }
+                $activeReport = ($active -join "`n") | ConvertFrom-Json
+            } finally {
+                Stop-Job $sampleJob -ErrorAction SilentlyContinue
+                Remove-Job $sampleJob -Force
+            }
+        } else {
+            Invoke-PerformanceProbe 'tunnel'
+        }
         # Sample the established but otherwise idle connection after the workload.
         $metrics = & python (Join-Path $root 'tool\device_metrics.py') --adb $adb --serial $Serial --package $engine --disposable-emulator --uid-processes --expected-apk-sha256 $EngineApkSha256 --scenario connected --samples 3 --interval 5 --cpu-method top-window
         if ($LASTEXITCODE -ne 0) { throw 'UID metrics collection failed' }
@@ -184,7 +206,12 @@ try {
         if (@($report.samples | Where-Object { $_.inventory_stable -and $_.process_count -ge 2 -and $null -ne $_.pss_kib }).Count -ne 3) {
             throw 'Full connected PSS inventory was not established'
         }
-        $pendingMetrics = @($metrics)
+        if ($LongRun) {
+            $report | Add-Member -NotePropertyName active_candidates -NotePropertyValue $activeReport
+            $pendingMetrics = @($report | ConvertTo-Json -Depth 10)
+        } else {
+            $pendingMetrics = @($metrics)
+        }
     }
     if ($Handover) {
         $wifi = (& $adb -s $Serial shell cmd wifi status) -join "`n"
@@ -258,7 +285,14 @@ try {
             throw "Upstream did not observe $marker at least $minimum times"
         }
     }
-    if ($Performance -and @($logs | Where-Object { $_ -eq 'BULK_FIXTURE_PASS' }).Count -ne 6) { throw 'Bulk upstream count mismatch' }
+    if ($Performance) {
+        $bulkMarker = if ($LongRun) { 'LONG_FIXTURE_PASS' } else { 'BULK_FIXTURE_PASS' }
+        $otherMarker = if ($LongRun) { 'BULK_FIXTURE_PASS' } else { 'LONG_FIXTURE_PASS' }
+        if (@($logs | Where-Object { $_ -ceq $bulkMarker }).Count -ne 6 -or
+            ($logs -contains $otherMarker) -or ($logs -contains 'BULK_FIXTURE_MISMATCH')) {
+            throw 'Bulk upstream inventory mismatch'
+        }
+    }
     if ($Hold -and @($logs | Where-Object { $_ -eq 'DIRECT_SENTINEL_PASS' }).Count -ne 2) { throw 'Sentinel upstream count mismatch' }
 } finally {
     $cleanupFailed = $false

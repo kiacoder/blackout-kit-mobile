@@ -20,6 +20,18 @@ def parse_memory(raw):
     return sum(map(int, values)) if values else None
 
 
+def parse_single_process_memory(raw):
+    """Reject ambiguous per-PID dumps instead of summing several processes."""
+    summaries = re.findall(r"(?m)^\s*TOTAL PSS:\s*(\d+)", raw)
+    totals = re.findall(r"(?m)^\s*TOTAL\s+(\d+)\s+", raw)
+    if len(summaries) > 1 or len(totals) > 1:
+        return None
+    if summaries and totals and summaries[0] != totals[0]:
+        return None
+    values = summaries or totals
+    return int(values[0]) if values else None
+
+
 def parse_cpu(raw, package=PACKAGE):
     # Sum named app processes only, not standalone native children.
     # Never emit other process names or raw dumps.
@@ -37,7 +49,18 @@ def parse_package_uid(raw, package):
     uid = int(matches[0])
     if not 10000 <= uid < 20000:
         raise ValueError("Expected a user-0 application UID")
+    owners = re.findall(r"(?m)^package:([^\s]+)\s+uid:" + str(uid) + r"\s*$", raw)
+    if owners != [package]:
+        raise ValueError("Selected application UID is shared or ambiguous")
     return uid
+
+
+def verify_package_uid(adb, serial, package):
+    # A package-name-filtered listing cannot detect unrelated shared UID owners.
+    return parse_package_uid(
+        read(adb, serial, "shell", "pm", "list", "packages", "--user", "0", "-U"),
+        package,
+    )
 
 
 def parse_uid_processes(raw, uid):
@@ -121,8 +144,10 @@ def sample_uid(adb, serial, uid):
         if not before or len(before) > 16:
             raise ValueError("Missing or excessive process inventory")
         record["process_count"] = len(before)
-        values = [parse_memory(read(adb, serial, "shell", "dumpsys", "meminfo", str(pid)))
-                  for pid in before]
+        values = [
+            parse_single_process_memory(read(adb, serial, "shell", "dumpsys", "meminfo", str(pid)))
+            for pid in before
+        ]
         cpu = parse_pid_cpu(read(adb, serial, "shell", "dumpsys", "cpuinfo"), before)
         if inventory() == before:
             record["inventory_stable"] = True
@@ -180,9 +205,7 @@ def main():
             parser.error("UID mode requires a private disposable emulator and exact APK SHA-256")
         expected = expected.lower()
         verify_installed_apk(args.adb, args.serial, args.package, expected)
-        uid = parse_package_uid(read(args.adb, args.serial, "shell", "pm", "list",
-                                     "packages", "--user", "0", "-U", args.package),
-                                args.package)
+        uid = verify_package_uid(args.adb, args.serial, args.package)
     elif expected:
         parser.error("Expected APK hash is used only with UID mode")
     readings = []
@@ -196,6 +219,8 @@ def main():
             time.sleep(args.interval)
     if uid is not None:
         verify_installed_apk(args.adb, args.serial, args.package, expected)
+        if verify_package_uid(args.adb, args.serial, args.package) != uid:
+            raise ValueError("Selected application UID changed during measurement")
     print(json.dumps({
         "scenario": args.scenario, "package": args.package,
         "scope": ("visible user-0 app UID processes; stable inventory required"

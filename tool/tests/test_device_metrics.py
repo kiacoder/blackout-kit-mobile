@@ -1,10 +1,11 @@
+import io
 import unittest
 from unittest.mock import patch
 
 from tool.device_metrics import (
     parse_battery, parse_cpu, parse_memory, summarize,
     parse_package_uid, parse_uid_processes, parse_pid_cpu, sample_uid,
-    verify_installed_apk,
+    verify_installed_apk, parse_single_process_memory, verify_package_uid, main,
 )
 
 
@@ -114,3 +115,52 @@ class DeviceMetricsTest(unittest.TestCase):
         with patch("tool.device_metrics.read", return_value=path + "\npackage:/data/app/x/split.apk"):
             with self.assertRaises(ValueError):
                 verify_installed_apk("adb", "fixture", "private", digest)
+
+    def test_single_process_memory_rejects_ambiguous_totals(self):
+        self.assertEqual(parse_single_process_memory(
+            "TOTAL 123 4 5\nTOTAL PSS: 123 TOTAL RSS: 456"), 123)
+        for raw in ("TOTAL PSS: 123\nTOTAL PSS: 456",
+                    "TOTAL 123 4 5\nTOTAL 456 4 5",
+                    "TOTAL 123 4 5\nTOTAL PSS: 456",
+                    "No process found"):
+            self.assertIsNone(parse_single_process_memory(raw))
+
+    def test_shared_uid_rejected_even_for_unrelated_package(self):
+        pkg = "com.blackoutkit.vpn.mihomotest"
+        raw = f"package:{pkg} uid:10042\npackage:unrelated uid:10042"
+        with self.assertRaises(ValueError):
+            parse_package_uid(raw, pkg)
+        with patch("tool.device_metrics.read", return_value=raw) as reader:
+            with self.assertRaises(ValueError):
+                verify_package_uid("adb", "fixture", pkg)
+            reader.assert_called_once_with(
+                "adb", "fixture", "shell", "pm", "list", "packages", "--user", "0", "-U")
+
+    def test_uid_sample_rejects_multiple_processes_in_one_dump(self):
+        inventory = "UID PID NAME\n10042 100 app\n10042 101 native"
+        with patch("tool.device_metrics.read", side_effect=[
+            inventory, "TOTAL PSS: 100\nTOTAL PSS: 200", "TOTAL PSS: 300",
+            "3% 100/app: 3% user\n4% 101/native: 4% user",
+            inventory, "level: 75",
+        ]):
+            result = sample_uid("adb", "fixture", 10042)
+        self.assertIsNone(result["pss_kib"])
+        self.assertEqual(result["cpu_percent"], 7.0)
+
+    def test_uid_change_blocks_report_publication(self):
+        args = ["device_metrics", "--serial", "emulator-5554", "--package",
+                "com.blackoutkit.vpn.mihomotest", "--disposable-emulator",
+                "--uid-processes", "--expected-apk-sha256", "a" * 64,
+                "--scenario", "connected", "--samples", "1"]
+        record = {"elapsed_monotonic_s": 1.0, "pss_kib": 100, "cpu_percent": 1.0}
+        output = io.StringIO()
+        with (patch("sys.argv", args),
+              patch("sys.stdout", output),
+              patch("tool.device_metrics.read", side_effect=["device", "1", "x86_64"]),
+              patch("tool.device_metrics.verify_installed_apk") as verify,
+              patch("tool.device_metrics.verify_package_uid", side_effect=[10042, 10043]),
+              patch("tool.device_metrics.sample_uid", return_value=record)):
+            with self.assertRaisesRegex(ValueError, "UID changed"):
+                main()
+            self.assertEqual(verify.call_count, 2)
+        self.assertEqual(output.getvalue(), "")

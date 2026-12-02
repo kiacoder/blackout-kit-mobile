@@ -62,6 +62,33 @@ void main() {
     }
   });
 
+  test('every remote and default port uses the same bounded decimal policy',
+      () {
+    const profile = '${base}auth-user-pass\n';
+    const multi = '${profile}remote 2001:db8::1 443 tcp-client\n'
+        'remote backup.example 65535 udp\nrport 1194\n';
+    expect(OpenVpnProfile.admitsRuntime(multi), isTrue);
+    expect(
+        OpenVpnProfile.admitsRuntime(multi.replaceAll('\n', '\r\n')), isTrue);
+    for (final extra in [
+      'remote backup.example 0',
+      'remote backup.example 65536',
+      'remote backup.example 0x443',
+      'remote backup.example +443',
+      'remote backup.example nope',
+      'remote /tmp/fixture 443',
+      'remote backup.example 999999999999',
+      'port 0',
+      'rport 65536',
+      'port 443 extra',
+    ]) {
+      expect(OpenVpnProfile.admitsRuntime(profile + extra), isFalse,
+          reason: extra);
+    }
+    expect(
+        OpenVpnProfile.admitsRuntime(profile.replaceAll('\n', '\r')), isFalse);
+  });
+
   test('no unverified server or empty certificate accepted', () {
     for (final profile in [
       'client\ndev tun\nremote vpn.example 443',

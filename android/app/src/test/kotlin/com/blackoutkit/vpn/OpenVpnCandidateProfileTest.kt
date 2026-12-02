@@ -56,6 +56,30 @@ class OpenVpnCandidateProfileTest {
     }
 
     @Test
+    fun validatesEveryRemoteAndDefaultPort() {
+        assertTrue(
+            OpenVpnCandidateProfile.admits(
+                profile + "remote 2001:db8::1 443 tcp-client\nremote backup.example 65535 udp\nrport 1194\n",
+            ),
+        )
+        for (extra in listOf(
+            "remote backup.example 0",
+            "remote backup.example 65536",
+            "remote backup.example 0x443",
+            "remote backup.example +443",
+            "remote backup.example nope",
+            "remote /tmp/fixture 443",
+            "remote backup.example 999999999999",
+            "port 0",
+            "rport 65536",
+            "port 443 extra",
+        )) {
+            assertFalse(extra, OpenVpnCandidateProfile.admits(profile + extra))
+        }
+        assertFalse(OpenVpnCandidateProfile.admits(profile.replace("\n", "\r")))
+    }
+
+    @Test
     fun rejectsMissingVerificationAndMalformedBlocks() {
         assertFalse(OpenVpnCandidateProfile.admits(profile.replace("remote-cert-tls server\n", "")))
         assertFalse(OpenVpnCandidateProfile.admits(profile.replace("verify-x509-name fixture name\n", "")))

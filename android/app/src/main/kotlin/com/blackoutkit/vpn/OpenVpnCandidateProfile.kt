@@ -8,7 +8,11 @@ internal object OpenVpnCandidateProfile {
     private const val MAX_BYTES = 1024 * 1024
     private const val MAX_LINE = 4096
     private const val MAX_REMOTE_WORDS = 4
+    private const val REMOTE_WITH_PORT_WORDS = 3
     private const val MAX_IDENTITY_WORDS = 3
+    private const val MAX_PORT = 65535
+    private val endpoint = Regex("[A-Za-z0-9._:-]+")
+    private val decimalPort = Regex("[0-9]+")
     private val inline = setOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2")
     private val permitted =
         setOf(
@@ -69,7 +73,8 @@ internal object OpenVpnCandidateProfile {
             require(profile.length <= MAX_BYTES)
             require(profile.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
             val state = Admission()
-            profile.lineSequence().forEach(state::line)
+            // Match the Dart gate: only LF and CRLF are accepted line endings.
+            profile.splitToSequence('\n').forEach { state.line(it.removeSuffix("\r")) }
             state.complete()
         } catch (_: IllegalArgumentException) {
             false
@@ -135,12 +140,20 @@ internal object OpenVpnCandidateProfile {
                 }
                 "remote" -> {
                     require(words.size in 2..MAX_REMOTE_WORDS)
+                    require(endpoint.matches(words[1]))
+                    if (words.size >= REMOTE_WITH_PORT_WORDS) require(validPort(words[2]))
                     remote = true
                 }
+                "port", "rport" -> require(words.size == 2 && validPort(words[1]))
             }
         }
 
         fun complete(): Boolean = block == null && remote && tun && server && exactIdentity && authenticationValid()
+
+        private fun validPort(value: String): Boolean {
+            val port = value.toIntOrNull() ?: return false
+            return decimalPort.matches(value) && port in 1..MAX_PORT
+        }
 
         private fun authenticationValid(): Boolean {
             val cert = "cert" in seen

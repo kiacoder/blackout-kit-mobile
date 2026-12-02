@@ -152,6 +152,16 @@ class OpenVpnProfile {
     if (utf8.encode(text).length > 1024 * 1024) return false;
     final safe = RegExp(r'^[A-Za-z0-9_:.+/=,@% -]+$');
     final blockText = RegExp(r'^[A-Za-z0-9+/=:, -]+$');
+    final endpoint = RegExp(r'^[A-Za-z0-9._:-]+$');
+    final decimalPort = RegExp(r'^[0-9]+$');
+    bool validPort(String value) {
+      final number = int.tryParse(value);
+      return decimalPort.hasMatch(value) &&
+          number != null &&
+          number >= 1 &&
+          number <= 65535;
+    }
+
     for (final source in text.split('\n')) {
       final raw = source.endsWith('\r')
           ? source.substring(0, source.length - 1)
@@ -189,6 +199,17 @@ class OpenVpnProfile {
       final words = line.split(RegExp(r' +'));
       final key = words.first;
       if (!permitted.contains(key)) return false;
+      if (key == 'remote' &&
+          (words.length < 2 ||
+              words.length > 4 ||
+              !endpoint.hasMatch(words[1]) ||
+              (words.length >= 3 && !validPort(words[2])))) {
+        return false;
+      }
+      if ((key == 'port' || key == 'rport') &&
+          (words.length != 2 || !validPort(words[1]))) {
+        return false;
+      }
       if (key == 'dev' || key == 'dev-type') {
         if (words.length != 2 || words[1] != 'tun') return false;
         tun = true;

@@ -79,6 +79,12 @@ def summarize_run(log, resources, expected_hash):
             or resources.get("device_abi") != "x86_64"
             or resources.get("scope") != "visible user-0 app UID processes; stable inventory required"):
         raise ValueError("Resource report identity mismatch")
+    cpu_method = resources.get("cpu_method", "dumpsys")
+    cpu_window = resources.get("cpu_window_seconds")
+    if ((cpu_method == "top-window" and (type(cpu_window) is not int or cpu_window != 2))
+            or (cpu_method == "dumpsys" and cpu_window is not None)
+            or cpu_method not in ("top-window", "dumpsys")):
+        raise ValueError("Invalid CPU measurement method")
     readings = resources.get("samples", [])
     if not isinstance(readings, list) or len(readings) != 3:
         raise ValueError("Resource sample inventory invalid")
@@ -112,9 +118,10 @@ def summarize_run(log, resources, expected_hash):
         "measurements": measurements,
         "connected_pss_kib": {"samples": pss, "median": statistics.median(pss)},
         "connected_cpu_percent": {"samples": len(cpu),
-                                  "median": statistics.median(cpu) if len(cpu) == 3 else None},
+                                  "median": statistics.median(cpu) if len(cpu) == 3 else None,
+                                  "method": cpu_method, "window_seconds": cpu_window},
         "limitations": "Sequential request/echo payload goodput, not link capacity. "
-                       "Direct setup includes SOCKS negotiation. CPU uses dumpsys windows; "
+                       "Direct setup includes SOCKS negotiation. CPU uses the recorded measurement method; "
                        "battery consumption is not measured. Inputs must belong to the same owned run; "
                        "outer emulator exit and cleanup must be verified separately.",
     }

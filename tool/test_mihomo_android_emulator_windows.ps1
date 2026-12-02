@@ -167,7 +167,7 @@ try {
     if ($Performance) {
         Invoke-PerformanceProbe 'mihomo-perf-tunnel'
         # Sample the established but otherwise idle connection after the workload.
-        $metrics = & python (Join-Path $root 'tool\device_metrics.py') --adb $adb --serial $Serial --package $engine --disposable-emulator --uid-processes --expected-apk-sha256 $EngineApkSha256 --scenario connected --samples 3 --interval 5
+        $metrics = & python (Join-Path $root 'tool\device_metrics.py') --adb $adb --serial $Serial --package $engine --disposable-emulator --uid-processes --expected-apk-sha256 $EngineApkSha256 --scenario connected --samples 3 --interval 5 --cpu-method top-window
         if ($LASTEXITCODE -ne 0) { throw 'UID metrics collection failed' }
         $report = ($metrics -join "`n") | ConvertFrom-Json
         if (@($report.samples | Where-Object { $_.inventory_stable -and $_.process_count -ge 2 -and $null -ne $_.pss_kib }).Count -ne 3) {

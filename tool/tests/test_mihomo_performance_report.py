@@ -52,6 +52,17 @@ class MihomoPerformanceReportTests(unittest.TestCase):
         self.assertEqual(result["connected_pss_kib"]["median"], 110)
         self.assertEqual(result["connected_cpu_percent"]["median"], 1.5)
 
+    def test_explicit_cpu_window_metadata(self):
+        lines, resources = fixture()
+        resources.update(cpu_method="top-window", cpu_window_seconds=2)
+        result = summarize_run(chr(10).join(lines), resources, HASH)
+        self.assertEqual(result["connected_cpu_percent"]["method"], "top-window")
+        self.assertEqual(result["connected_cpu_percent"]["window_seconds"], 2)
+        for invalid in (None, 1, True, "2"):
+            resources["cpu_window_seconds"] = invalid
+            with self.assertRaises(ValueError):
+                summarize_run(chr(10).join(lines), resources, HASH)
+
     def test_missing_cpu_is_unknown(self):
         lines, resources = fixture()
         resources["samples"][0]["cpu_percent"] = None

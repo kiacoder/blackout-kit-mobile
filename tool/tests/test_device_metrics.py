@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 from tool.device_metrics import (
     parse_battery, parse_cpu, parse_memory, summarize,
-    parse_package_uid, parse_uid_processes, parse_pid_cpu, sample_uid,
+    parse_package_uid, parse_uid_processes, parse_pid_cpu, parse_top_cpu, sample_uid,
     verify_installed_apk, parse_single_process_memory, verify_package_uid, main,
 )
 
@@ -74,6 +74,46 @@ class DeviceMetricsTest(unittest.TestCase):
         self.assertEqual(parse_pid_cpu(raw, {100, 101}), 5.0)
         self.assertIsNone(parse_pid_cpu(raw, {100, 102}))
         self.assertIsNone(parse_pid_cpu(raw, {100, 104}))
+
+    def test_top_window_uses_second_complete_frame_including_idle(self):
+        raw = "Tasks: 2 total\nPID %CPU\n100 45.0\n101 12.0\nTasks: 2 total\nPID %CPU\n101 0.0\n100 1.5"
+        self.assertEqual(parse_top_cpu(raw, {100, 101}), 1.5)
+        self.assertEqual(parse_top_cpu(raw.replace("PID %CPU", "PID[%CPU"), {100, 101}), 1.5)
+        for invalid in (
+            raw.rsplit("\n", 1)[0], raw + "\n101 0.0",
+            raw.replace("101 0.0", "102 0.0"), raw.replace("101 0.0", "101 -"),
+            raw.replace("101 12.0", "101 NaN"), raw + "\nPID %CPU\n100 0.0\n101 0.0",
+        ):
+            self.assertIsNone(parse_top_cpu(invalid, {100, 101}))
+
+    def test_targeted_top_command_and_stable_uid(self):
+        inventory = "UID PID NAME\n10042 100 app\n10042 101 native"
+        raw = "PID %CPU\n100 5.0\n101 8.0\nPID %CPU\n100 0.0\n101 0.0"
+        with patch("tool.device_metrics.read", side_effect=[
+            inventory, "TOTAL PSS: 100", "TOTAL PSS: 200", raw,
+            inventory, "level: 75",
+        ]) as reader:
+            result = sample_uid("adb", "fixture", 10042, cpu_method="top-window")
+        self.assertEqual(result["cpu_percent"], 0.0)
+        self.assertEqual(result["pss_kib"], 300)
+        reader.assert_any_call("adb", "fixture", "shell", "top", "-b", "-n", "2",
+                               "-d", "2", "-p", "100,101", "-o", "PID,%CPU")
+
+    def test_top_window_preserves_memory_on_unavailable_cpu(self):
+        inventory = "UID PID NAME" + chr(10) + "10042 100 app" + chr(10) + "10042 101 native"
+        with patch("tool.device_metrics.read", side_effect=[
+            inventory, "TOTAL PSS: 100", "TOTAL PSS: 200",
+            OSError("fixture"), inventory, "level: 75",
+        ]):
+            result = sample_uid("adb", "fixture", 10042, cpu_method="top-window")
+        self.assertIsNone(result["cpu_percent"])
+        self.assertEqual(result["pss_kib"], 300)
+        self.assertTrue(result["inventory_stable"])
+
+    def test_top_window_does_not_cap_multicore_cpu(self):
+        raw = chr(10).join(["PID %CPU", "100 0.0", "101 0.0",
+                           "PID %CPU", "100 70.0", "101 50.0"])
+        self.assertEqual(parse_top_cpu(raw, {100, 101}), 120.0)
 
     def test_uid_sample_includes_native_child_and_discards_churn(self):
         inventory = "UID PID NAME\n10042 100 app\n10042 101 libmihomo.so"

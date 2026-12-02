@@ -9,6 +9,8 @@ import subprocess
 import time
 
 PACKAGE = "com.blackoutkit.vpn"
+CPU_WINDOW_SECONDS = 2
+CPU_METHODS = ("dumpsys", "top-window")
 
 
 def parse_memory(raw):
@@ -96,6 +98,40 @@ def parse_pid_cpu(raw, pids):
     return sum(values.values()) if pids and values.keys() == set(pids) else None
 
 
+def parse_top_cpu(raw, pids):
+    """Use only the second targeted top frame, never infer an absent PID as zero."""
+    expected = set(pids)
+    if not expected or any(type(pid) is not int or pid <= 0 for pid in expected):
+        return None
+    frames = []
+    for line in raw.splitlines():
+        fields = line.split()
+        # Toybox Android API 37 renders the compact sort marker as PID[%CPU.
+        if fields in (["PID", "%CPU"], ["PID[%CPU"]):
+            frames.append({})
+        elif frames and fields and fields[0].isdigit():
+            if len(fields) != 2 or not re.fullmatch(r"[0-9]{1,6}(?:[.][0-9]{1,6})?", fields[1]):
+                return None
+            pid = int(fields[0])
+            if pid not in expected or pid in frames[-1]:
+                return None
+            frames[-1][pid] = float(fields[1])
+    if len(frames) != 2 or any(frame.keys() != expected for frame in frames):
+        return None
+    return sum(frames[1].values())
+
+
+def measure_uid_cpu(adb, serial, pids, method):
+    if method == "top-window":
+        selected = ",".join(str(pid) for pid in sorted(pids))
+        raw = read(adb, serial, "shell", "top", "-b", "-n", "2",
+                   "-d", str(CPU_WINDOW_SECONDS), "-p", selected, "-o", "PID,%CPU")
+        return parse_top_cpu(raw, pids)
+    if method == "dumpsys":
+        return parse_pid_cpu(read(adb, serial, "shell", "dumpsys", "cpuinfo"), pids)
+    raise ValueError("Unsupported CPU method")
+
+
 def parse_battery(raw):
     result = {}
     for name in ("level", "temperature", "voltage", "status"):
@@ -131,7 +167,7 @@ def verify_installed_apk(adb, serial, package, expected):
         raise ValueError("Installed APK hash mismatch")
 
 
-def sample_uid(adb, serial, uid):
+def sample_uid(adb, serial, uid, cpu_method="dumpsys"):
     """Measure all visible processes sharing the selected UID, including children."""
     record = {"elapsed_monotonic_s": time.monotonic(),
               "pss_kib": None, "cpu_percent": None, "process_count": None,
@@ -148,7 +184,11 @@ def sample_uid(adb, serial, uid):
             parse_single_process_memory(read(adb, serial, "shell", "dumpsys", "meminfo", str(pid)))
             for pid in before
         ]
-        cpu = parse_pid_cpu(read(adb, serial, "shell", "dumpsys", "cpuinfo"), before)
+        try:
+            cpu = measure_uid_cpu(adb, serial, before, cpu_method)
+        except (ValueError, subprocess.SubprocessError, OSError):
+            # An unsupported CPU source does not erase a valid PSS measurement.
+            cpu = None
         if inventory() == before:
             record["inventory_stable"] = True
             if all(value is not None for value in values):
@@ -183,11 +223,15 @@ def main():
                         help="Measure the exact private app UID, including native children")
     parser.add_argument("--expected-apk-sha256",
                         help="Expected single installed APK hash for UID mode")
+    parser.add_argument("--cpu-method", choices=CPU_METHODS, default="dumpsys",
+                        help="Use two targeted top frames for an explicit private UID CPU window")
     parser.add_argument("--samples", type=int, default=12)
     parser.add_argument("--interval", type=int, default=5)
     args = parser.parse_args()
     if not 1 <= args.samples <= 120 or not 5 <= args.interval <= 60:
         parser.error("Use 1–120 samples and a 5–60 second interval")
+    if args.cpu_method != "dumpsys" and not args.uid_processes:
+        parser.error("Targeted CPU windows require private UID mode")
     if read(args.adb, args.serial, "get-state").strip() != "device":
         parser.error("Selected device is not authorized")
     if args.package != PACKAGE and not args.disposable_emulator:
@@ -211,7 +255,7 @@ def main():
     readings = []
     start = time.monotonic()
     for index in range(args.samples):
-        record = (sample_uid(args.adb, args.serial, uid) if uid is not None
+        record = (sample_uid(args.adb, args.serial, uid, cpu_method=args.cpu_method) if uid is not None
                   else sample(args.adb, args.serial, args.package))
         record["elapsed_monotonic_s"] = round(record["elapsed_monotonic_s"] - start, 3)
         readings.append(record)
@@ -228,9 +272,13 @@ def main():
         "installed_apk_sha256": expected,
         "device_abi": read(args.adb, args.serial, "shell", "getprop", "ro.product.cpu.abi").strip(),
         "api": read(args.adb, args.serial, "shell", "getprop", "ro.build.version.sdk").strip(),
+        "cpu_method": args.cpu_method,
+        "cpu_window_seconds": CPU_WINDOW_SECONDS if args.cpu_method == "top-window" else None,
         "samples": readings, "pss_kib": summarize(readings, "pss_kib"),
         "cpu_percent": summarize(readings, "cpu_percent"),
-        "limitations": "Scenario is caller-labelled, CPU is the dumpsys reporting window, and battery is coarse whole-device data. No power or throughput claim.",
+        "limitations": ("Scenario is caller-labelled. CPU is the selected reporting window "
+                        "(top percentages can exceed 100% across cores); battery is coarse "
+                        "whole-device data. No power or throughput claim."),
     }, indent=2))
 
 

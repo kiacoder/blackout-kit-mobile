@@ -18,6 +18,14 @@ import '../models/config_source.dart';
 import '../models/test_result.dart';
 import 'secure_vault.dart';
 
+/// One pass over stored config records, including library filter metadata.
+class ConfigLibrarySnapshot {
+  final configs = <Config>[];
+  final sourceByHash = <String, String>{};
+  final sourcesByHash = <String, Set<String>>{};
+  final savedAtByHash = <String, DateTime>{};
+}
+
 class ConfigService {
   static const String _configBoxName = 'configs';
   static const String _sourceBoxName = 'sources';
@@ -425,6 +433,45 @@ class ConfigService {
     await _configBox.put(_dedupKey, dedup);
     _log.i('Saved ${batch.length}/${configs.length} configs');
     return newCount;
+  }
+
+  /// Read each library record once instead of four independent passes.
+  /// Malformed source ownership is not treated as an unrestricted manual
+  /// profile. Leave that record on disk and omit it from the visible snapshot.
+  ConfigLibrarySnapshot loadLibrarySnapshot() {
+    final snapshot = ConfigLibrarySnapshot();
+    for (final key in _configBox.keys) {
+      if (key is! String || !key.startsWith('config_')) continue;
+      final data = _configBox.get(key);
+      if (data == null) continue;
+      final source = data['sourceId'];
+      final sources = data['sourceIds'];
+      if ((source != null && source is! String) ||
+          (sources != null &&
+              (sources is! List || sources.any((id) => id is! String)))) {
+        _log.w('Skipping config with unreadable source ownership');
+        continue;
+      }
+      final config = _configFromMap(data);
+      if (config == null) continue;
+      final hash = key.substring('config_'.length);
+      // Filter metadata must refer to the same identity the UI will use.
+      if (config.getHash() != hash) {
+        _log.w('Skipping config with inconsistent identity');
+        continue;
+      }
+      final ids = <String>{
+        if (source is String && source.isNotEmpty) source,
+        if (sources is List) ...sources.cast<String>().where((id) => id.isNotEmpty),
+      };
+      snapshot.configs.add(config);
+      if (source is String && source.isNotEmpty) snapshot.sourceByHash[hash] = source;
+      if (ids.isNotEmpty) snapshot.sourcesByHash[hash] = ids;
+      final raw = data['savedAt'];
+      final date = raw is String ? DateTime.tryParse(raw) : null;
+      if (date != null) snapshot.savedAtByHash[hash] = date;
+    }
+    return snapshot;
   }
 
   /// Get all stored configs

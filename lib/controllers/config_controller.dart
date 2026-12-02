@@ -222,13 +222,19 @@ class ConfigController extends GetxController {
   Future<void> loadConfigs() async {
     try {
       isLoading.value = true;
-      final configs = configService.getAllConfigs();
-      allConfigs.value = configs;
-      sourceIdByHash.value = configService.loadHashToSource();
-      sourceIdsByHash.value = configService.loadHashToSourceIds();
-      savedAtByHash.value = configService.loadHashToSavedAt();
-      _log.i('Loaded ${configs.length} configs');
+      final snapshot = configService.loadLibrarySnapshot();
+      // Publish ownership before exposing the new configs to reactive filters.
+      sourceIdByHash.value = snapshot.sourceByHash;
+      sourceIdsByHash.value = snapshot.sourcesByHash;
+      savedAtByHash.value = snapshot.savedAtByHash;
+      allConfigs.value = snapshot.configs;
+      _log.i('Loaded ${snapshot.configs.length} configs');
     } catch (_) {
+      // A locked/unavailable library must not expose a stale usable snapshot.
+      allConfigs.value = [];
+      sourceIdByHash.value = {};
+      sourceIdsByHash.value = {};
+      savedAtByHash.value = {};
       _log.e('Error loading configs');
     } finally {
       isLoading.value = false;

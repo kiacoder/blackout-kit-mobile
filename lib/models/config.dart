@@ -39,6 +39,7 @@ abstract class Config {
   String get displayName;
   String get address;
   int get port;
+  /// Immutable identity of a configuration; edits create a new Config.
   String get rawUri;
 
   /// Connection lifecycle (to be implemented by VPN service)
@@ -53,7 +54,11 @@ abstract class Config {
   /// is all the digest sees. Persian/Arabic names (ی vs ي, ک vs ك) that share
   /// a low byte produced identical hashes, and saveConfig() then treated the
   /// second config as a duplicate and silently dropped it.
-  String getHash() => sha256.convert(utf8.encode(rawUri)).toString();
+  // All supported profiles store rawUri in a final field. Reuse its digest
+  // across filtering, sorting, test-result lookups and repeated UI builds.
+  late final String _identityHash = sha256.convert(utf8.encode(rawUri)).toString();
+
+  String getHash() => _identityHash;
 
   /// Validate config before connection
   bool validate() => address.isNotEmpty && port > 0 && port < 65536;

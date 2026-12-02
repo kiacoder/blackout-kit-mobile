@@ -16,6 +16,17 @@ class _MeasuredService extends ConfigService {
   _MeasuredService(MemoryKeyStore store) : super(keyStore: store);
   final batches = <int>[];
   int sourceReads = 0;
+  int snapshotReads = 0;
+  Completer<void>? snapshotObserved;
+
+  @override
+  ConfigLibrarySnapshot loadLibrarySnapshot() {
+    snapshotReads++;
+    final result = super.loadLibrarySnapshot();
+    final observed = snapshotObserved;
+    if (observed != null && !observed.isCompleted) observed.complete();
+    return result;
+  }
   bool failNext = false;
   Completer<void>? gate;
 
@@ -37,6 +48,15 @@ class _MeasuredService extends ConfigService {
     }
     return super.saveLibraryTestResults(rows);
   }
+}
+
+class _FixtureFeeds extends GitHubService {
+  final Map<String, Completer<List<Config>>> pending = {};
+
+  @override
+  Future<List<Config>> fetchConfigsFromSource(ConfigSource source,
+      {String? filePattern}) =>
+      (pending[source.id] ??= Completer<List<Config>>()).future;
 }
 
 Config fixture(int i) => ConfigParser.parse(
@@ -136,4 +156,77 @@ void main() {
     expect(await controller.flushTestResults(), isTrue);
     expect(service.loadTestResults(), isEmpty);
   });
+
+  test('populated bulk refresh reads one final snapshot, including shared owners',
+      () async {
+    final feeds = _FixtureFeeds();
+    controller = ConfigController(
+        configService: service, githubService: feeds,
+        testerService: TesterService());
+    final old = fixture(0), shared = fixture(1), other = fixture(2);
+    await service.saveConfig(old);
+    await controller.loadConfigs();
+    service.snapshotReads = 0;
+    controller.sources.value = const [
+      ConfigSource(id: 's1', name: 'One', owner: 'a', repo: 'a'),
+      ConfigSource(id: 's2', name: 'Two', owner: 'b', repo: 'b'),
+      ConfigSource(id: 's3', name: 'Three', owner: 'c', repo: 'c'),
+    ];
+    final refresh = controller.fetchFromAllSources(force: true);
+    expect(feeds.pending.keys, containsAll(['s1', 's2', 's3']));
+    feeds.pending['s1']!.complete([shared]);
+    feeds.pending['s2']!.complete([shared, other]);
+    feeds.pending['s3']!.completeError(StateError('fixture failure'));
+    expect(await refresh, 2);
+    expect(service.snapshotReads, 1);
+    expect(controller.allConfigs.map((c) => c.getHash()),
+        unorderedEquals([old.getHash(), shared.getHash(), other.getHash()]));
+    expect(controller.sourceIdsByHash[shared.getHash()], {'s1', 's2'});
+    expect(controller.sources.firstWhere((s) => s.id == 's3').error, isNotNull);
+    expect(controller.isRefreshing.value, isFalse);
+  });
+
+  test('single source refresh still publishes its own snapshot', () async {
+    final feeds = _FixtureFeeds();
+    controller = ConfigController(
+        configService: service, githubService: feeds,
+        testerService: TesterService());
+    const source = ConfigSource(id: 's1', name: 'One', owner: 'a', repo: 'a');
+    controller.sources.value = [source];
+    final refresh = controller.fetchFromSource(source);
+    feeds.pending['s1']!.complete([fixture(5)]);
+    expect(await refresh, 1);
+    expect(service.snapshotReads, 1);
+    expect(controller.allConfigs, hasLength(1));
+  });
+
+
+  test('empty bulk refresh publishes the first nonempty source before slow peers',
+      () async {
+    final feeds = _FixtureFeeds();
+    controller = ConfigController(
+        configService: service, githubService: feeds,
+        testerService: TesterService());
+    controller.sources.value = const [
+      ConfigSource(id: 's1', name: 'One', owner: 'a', repo: 'a'),
+      ConfigSource(id: 's2', name: 'Two', owner: 'b', repo: 'b'),
+    ];
+    service.snapshotObserved = Completer<void>();
+    final refresh = controller.fetchFromAllSources(force: true);
+    final first = fixture(10), second = fixture(11);
+    feeds.pending['s1']!.complete([first]);
+    try {
+      await service.snapshotObserved!.future.timeout(const Duration(seconds: 5));
+      expect(controller.allConfigs.map((c) => c.getHash()), [first.getHash()]);
+      expect(controller.isRefreshing.value, isTrue);
+    } finally {
+      feeds.pending['s2']!.complete([second]);
+      await refresh;
+    }
+    expect(service.snapshotReads, 2);
+    expect(controller.allConfigs.map((c) => c.getHash()),
+        unorderedEquals([first.getHash(), second.getHash()]));
+    expect(controller.isRefreshing.value, isFalse);
+  });
+
 }

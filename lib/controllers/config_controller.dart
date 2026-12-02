@@ -425,13 +425,21 @@ class ConfigController extends GetxController {
       sources.firstWhereOrNull((s) => s.id == source.id) ?? source;
 
   /// Fetch configs from a source and save to local storage
-  Future<int> fetchFromSource(ConfigSource source) async {
+  Future<int> fetchFromSource(ConfigSource source) => _fetchFromSource(source);
+
+  Future<int> _fetchFromSource(
+    ConfigSource source, {
+    void Function()? onBatchWrite,
+  }) async {
     if (!_sourceFetches.add(source.id)) return 0;
     try {
       _refreshBegin('Fetching ${source.name}...');
       _log.i('Fetching from source');
 
       final configs = await githubService.fetchConfigsFromSource(source);
+      // A storage failure can occur after some records were written. Mark the
+      // batch dirty before attempting persistence, not only after success.
+      onBatchWrite?.call();
       final saved = await configService.saveConfigs(
         configs,
         sourceId: source.id,
@@ -453,8 +461,10 @@ class ConfigController extends GetxController {
       }
 
       await configService.saveSource(updated);
-      // Reload configs
-      await loadConfigs();
+      // A populated library remains usable during a bulk refresh. Publish an
+      // empty library's first available results early; the batch publishes the
+      // final ownership snapshot once all its sources have settled.
+      if (onBatchWrite == null || allConfigs.isEmpty) await loadConfigs();
 
       // An honest update message: `saved` counts only NEW configs (duplicates
       // are coalesced by hash), so "saved 0" is a normal no-change refresh,
@@ -506,14 +516,21 @@ class ConfigController extends GetxController {
         .toList();
     if (targets.isEmpty) return 0;
 
+    if (targets.length == 1) return fetchFromSource(targets.single);
     _refreshBegin('Updating ${targets.length} source(s)...');
+    var libraryTouched = false;
     try {
       final saved = await Future.wait(
-        targets.map((source) => fetchFromSource(source)),
+        targets.map((source) => _fetchFromSource(source,
+            onBatchWrite: () => libraryTouched = true)),
       );
       return saved.fold<int>(0, (sum, n) => sum + n);
     } finally {
-      _refreshEnd();
+      try {
+        if (libraryTouched && !_closed) await loadConfigs();
+      } finally {
+        _refreshEnd();
+      }
     }
   }
 

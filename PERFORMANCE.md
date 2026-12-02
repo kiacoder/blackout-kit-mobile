@@ -18,6 +18,10 @@ inventory. Cached unchanged benchmark ranking reads (2,000 profiles, 100
 reads, seven repetitions) improved from 254.230 ms to 0.070 ms median;
 ranking is recomputed when visibility or results change. These are matched
 synthetic host medians, not Android rendering or device throughput.
+A populated multi-source refresh now reads one final library snapshot
+instead of one per successful source. An empty library still publishes
+its first available source early. Snapshot counts are regression-tested;
+no refresh wall-clock speedup is claimed.
 The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
 (139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
 no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark

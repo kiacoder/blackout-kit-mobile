@@ -353,3 +353,24 @@ Offline private OpenVPN probe and instrumentation build successful. Retained eng
 Cached normalized display text for visible configs keyed by identity, lazily built on a nonempty search and invalidated on library, attribution or source changes. Result-only ranking updates do not rebuild the corpus; controller close releases the cache. Original display name/address/protocol/owner text, including cross-field substring matches and legacy owner fallback, retained. Added regression for source rename, shared ownership changes, disablement, profile replacement, query normalization and cross-field matching. Matched synthetic host benchmark on 2000 profiles, 23 distinct queries and seven alternating repeats: legacy 18626/20636/29112 us min/median/max; cached 6091/7127/11834 us, 2.90x median speedup, 65.5% reduction. Exact result/order equivalence checked before timing; warm cache only. Additional in-memory display text; cold-cache and Android memory/rendering costs not measured. Initial immutable test-list failure and const analyzer hints corrected; focused 7/7, full Flutter 733/733 and changed-file analyzer clean. Diff checks passed.
 
 Windowed emulator retry stopped before launch by existing 12 GiB free host RAM guard (12275416 KiB available at admission); no new runtime data or engine speedup claim. No other applications stopped, no production VPN routing changes, dependencies or release.
+
+## Same-guest windowed versus sequential Mihomo acceptance (2026-12-02)
+
+Read-only Pixel_8 API 37 x86-64, temporary 6144 MB RAM, 12 GiB free host admission gate passed. Retained exact engine APK 8d5efb44178ab018be608269d06a7e3f6f12b682326dd663098f528f9a5cbd8b and probe pair from 5a291c3. Opt-in bounded 240 s per-APK installation deadline, all four installs confirmed. Windowed first, sequential second using AlreadyInstalled on the same guest. Both complete runs passed four raw instrumentation success blocks, both UID protocol gates, all eight fixture protocol markers twice, six exact 1 MiB payloads each, three stable connected PSS measurements and runner cleanup. Outer emulator exit 0 and owned cleanup confirmed, ADB and Docker inventory empty.
+
+| Measurement | Sequential (16 KiB) | Pipelined (128 KiB) |
+| --- | ---: | ---: |
+| Median direct echo (ms) | 2282.358 | 1390.021 |
+| Median tunneled echo (ms) | 2565.461 | 1806.063 |
+| Direct goodput (Mbps) | 3.675 | 6.035 |
+| Tunnel goodput (Mbps) | 3.270 | 4.645 |
+| Connected median PSS (KiB) | 113346 | 118116 |
+| Connected idle CPU median (%) | 1.3 | 0.0 |
+
+All 12 exact payload samples accepted. Tunnel goodput was 42.0% higher with the larger request window; direct goodput 64.2% higher. Relative tunnel/direct goodput 89.0% sequential, 77.0% pipelined. Both workloads use identical binaries; not a production speedup. Sequential control ran second, so order and emulator host-load effects remain confounders; prior sequential runs varied substantially. CPU windows are post-workload idle (not active utilization), memory values are post-workload PSS; 0.0% is rounded sampled usage, not proof of no CPU use. No link-capacity or physical-device conclusions. Repeat with counterbalanced order and longer distinct workload before attribution.
+
+Evidence .cache/perf-pipe-5604-window-runtime.log SHA-256 44321282f0c1d57f8d23c28a8692c7024a030e14ad0286289fe5cdbf939ac274; .cache/perf-pipe-5604-window-metrics.json SHA-256 cefc048d0721d13217503fa82b62c837857ac896879ffdc6f20ec4762661320b; corresponding -validated.json accepted by workload-specific report validator.
+
+Evidence .cache/perf-pipe-5604-control-runtime.log SHA-256 acb8c73df76722007495f32945fc9a9f8042e841894300ad545a65233b5f8a6b; .cache/perf-pipe-5604-control-metrics.json SHA-256 6671f619232679b29131f83c5fa6c54d7e77e0129a13f49bbffb5ef385664963; corresponding -validated.json accepted by workload-specific report validator.
+
+No production code, engine binary, dependencies or release changed.

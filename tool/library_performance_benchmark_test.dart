@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:blackout_kit_mobile/controllers/config_controller.dart';
 import 'package:blackout_kit_mobile/models/config.dart';
+import 'package:blackout_kit_mobile/models/benchmark_run.dart';
 import 'package:blackout_kit_mobile/models/config_source.dart';
 import 'package:blackout_kit_mobile/models/test_result.dart';
 import 'package:blackout_kit_mobile/services/config_service.dart';
@@ -290,5 +291,65 @@ void main() {
       await root.delete(recursive: true);
     }
   }, timeout: const Timeout(Duration(minutes: 2)));
+
+
+  test('matched benchmark completion accounting', () {
+    const count = 2000;
+    const sampleSize = 150;
+    const calls = 100;
+    const repetitions = 7;
+    final profiles = List.generate(
+        count,
+        (i) => ConfigParser.parse(
+            'vless://11111111-1111-1111-1111-111111111111@fixture$i.invalid:443?security=none&type=tcp')!);
+    final results = [
+      for (var i = 0; i < count; i++)
+        i.isEven
+            ? TestResult.success(configHash: profiles[i].getHash(), latencyMs: i)
+            : TestResult.failed(configHash: profiles[i].getHash()),
+    ];
+    final sample = profiles.take(sampleSize).toList();
+    final returned = results.take(sampleSize).toList();
+    final run = BenchmarkRun(sample);
+    int legacy() => results
+        .where((r) => sample.any((c) => c.getHash() == r.configHash))
+        .where((r) => r.isWorking)
+        .length;
+    int current() => run.countResponding(returned);
+    expect(legacy(), 75);
+    expect(current(), legacy());
+    int measure(int Function() action) {
+      final watch = Stopwatch()..start();
+      var sum = 0;
+      for (var i = 0; i < calls; i++) {
+        sum += action();
+      }
+      watch.stop();
+      expect(sum, calls * 75);
+      return watch.elapsedMicroseconds;
+    }
+
+    measure(legacy);
+    measure(current);
+    final before = <int>[], after = <int>[];
+    for (var i = 0; i < repetitions; i++) {
+      if (i.isEven) {
+        before.add(measure(legacy));
+        after.add(measure(current));
+      } else {
+        after.add(measure(current));
+        before.add(measure(legacy));
+      }
+    }
+    stdout.writeln('COMPLETION_BENCHMARK ${jsonEncode({
+          'scope': 'host Flutter test, synthetic results',
+          'profiles': count,
+          'sample_size': sampleSize,
+          'calls': calls,
+          'repetitions': repetitions,
+          'legacy_library_scan': stats(before),
+          'current_inventory_validation': stats(after),
+        })}');
+  });
 
 }

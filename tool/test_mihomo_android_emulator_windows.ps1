@@ -112,17 +112,24 @@ try {
             & $exe -s $serial shell am instrument -w -e mode $mode $runner
             if ($LASTEXITCODE -ne 0) { throw 'ADB instrumentation transport failed' }
         } -ArgumentList $adb,$Serial,$probeRunner,$mode
+        $output = @()
+        $phase = 'deadline'
         try {
             if (!(Wait-Job $probeJob -Timeout $timeoutSeconds)) {
                 throw 'Independent probe deadline exceeded'
             }
+            $phase = 'transport'
             $output = @(Receive-Job $probeJob)
-            $output
             if ($probeJob.State -ne 'Completed') { throw 'Independent probe job failed' }
+            $phase = 'result'
             Assert-MihomoProbeResult $output $passMarker
+            $output
         } catch {
-            Write-ProbeExitEvidence
-            throw
+            # Output written inside a function captured by the caller is lost
+            # when it throws. Put sanitized evidence in the terminating error.
+            $summary = Get-MihomoProbeFailureSummary $output
+            $exitEvidence = @(Write-ProbeExitEvidence) -join '; '
+            throw "Independent probe failed mode=$mode phase=$phase $summary; $exitEvidence"
         } finally {
             Stop-Job $probeJob -ErrorAction SilentlyContinue
             Remove-Job $probeJob -Force

@@ -11,8 +11,11 @@ source filtering (20 changes on 2,000 profiles) 110.289 ms to 9.193 ms;
 The single-fastest-profile lookup (100 selections across 2,000 working profiles,
 7 alternating repetitions) improved from 93.117 ms to 2.606 ms median
 by replacing a full sort with a single pass. Equal latency retains the first
-visible profile. These are matched synthetic host medians, not Android
-rendering or device throughput.
+visible profile. Benchmark completion accounting (150 sampled results out of
+2,000 saved results, 100 operations, seven repetitions) improved from
+114.322 ms to 0.754 ms median, while validating the exact returned result
+inventory. These are matched synthetic host medians, not Android rendering
+or device throughput.
 The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
 (139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
 no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark

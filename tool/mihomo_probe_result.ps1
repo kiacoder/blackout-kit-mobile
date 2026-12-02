@@ -56,3 +56,32 @@ function Invoke-MihomoCleanupStep([string]$Label, [scriptblock]$Action) {
         return $false
     }
 }
+
+# Only fixed categories and narrowly bounded synthetic instrumentation
+# metadata may escape a failed probe. Never attach raw error text.
+function Get-MihomoProbeFailureSummary([string[]]$Lines) {
+    $codes = @($Lines | Where-Object { $_ -match '^\s*INSTRUMENTATION_CODE:' })
+    $code = 'missing'
+    if ($codes.Count -gt 1) { $code = 'multiple' }
+    elseif ($codes.Count -eq 1) {
+        if ($codes[0] -match '^\s*INSTRUMENTATION_CODE:\s*(-?[0-9]{1,6})\s*$') {
+            $code = $Matches[1]
+        } else { $code = 'invalid' }
+    }
+    $kind = 'unclassified'
+    if (@($Lines | Where-Object { $_.Trim() -ceq 'INSTRUMENTATION_RESULT: shortMsg=Process crashed.' }).Count) {
+        $kind = 'process-crashed'
+    } elseif (@($Lines | Where-Object { $_ -match '^\s*INSTRUMENTATION_(FAILED|ABORTED)' }).Count) {
+        $kind = 'instrumentation-aborted'
+    } elseif (@($Lines | Where-Object { $_ -match '^\s*INSTRUMENTATION_RESULT: shortMsg=' }).Count) {
+        $kind = 'instrumentation-error'
+    }
+    $stage = 'unknown'
+    foreach ($line in $Lines) {
+        if ($line -cmatch '^OPENVPN_CANDIDATE_FAIL phase=mihomo-performance type=PerformanceFailure stage=(direct-network|vpn-network|socks-auth|socks-connect|echo-deadline|echo-integrity)$') {
+            $stage = $Matches[1]
+            break
+        }
+    }
+    "code=$code kind=$kind stage=$stage"
+}

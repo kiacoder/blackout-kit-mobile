@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import '../controllers/config_controller.dart';
 import '../controllers/connection_controller.dart';
 import '../models/config.dart';
+import '../models/benchmark_run.dart';
 import '../models/test_result.dart';
 
 class SpeedTestScreen extends StatefulWidget {
@@ -39,6 +40,7 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
   static const int _benchmarkConcurrency = 16;
 
   Future<void> _runFullBenchmark() async {
+    if (_isTesting) return;
     // `visibleConfigs` honours disabled repositories; `allConfigs` does not, so
     // the benchmark used to probe (and report on) servers the user had turned
     // off in Settings.
@@ -53,7 +55,8 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
       return;
     }
 
-    final sample = configs.take(_benchmarkSample).toList();
+    final run = BenchmarkRun(configs.take(_benchmarkSample));
+    final sample = run.configs;
     setState(() {
       _isTesting = true;
       _testedCount = 0;
@@ -68,32 +71,36 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
         // A probe just started on this config: label it. The old code kept
         // showing sample.first for the whole run because only the progress
         // count was ever updated.
-        final started = sample
-            .firstWhereOrNull((c) => c.getHash() == hash);
+        final started = run.started(hash);
         if (started != null) {
           setState(() => _currentTestingConfig = started);
         }
         return;
       }
-      setState(() => _testedCount++);
+      if (run.complete(hash)) {
+        setState(() => _testedCount = run.completed);
+      }
     });
 
+    int working;
     try {
       final results =
           await _configController.testerService.testConfigsConcurrently(
         sample,
         concurrency: _benchmarkConcurrency,
       );
+      working = run.countResponding(results);
       _configController.recordTestResults(results);
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         Get.snackbar(
           'Benchmark Failed'.tr,
-          'The speed test could not finish: $e',
+          'The speed test could not finish'.tr,
           backgroundColor: Colors.red,
           colorText: Colors.white,
         );
       }
+      return;
     } finally {
       // Always drop the callback AND clear the testing state: an exception
       // escaping the try above used to leave the screen spinning forever.
@@ -107,10 +114,6 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
     }
 
     if (mounted) {
-      final working = _configController.testResults.values
-          .where((r) => sample.any((c) => c.getHash() == r.configHash))
-          .where((r) => r.isWorking)
-          .length;
       Get.snackbar(
         'Benchmark Complete'.tr,
         '$working of ${sample.length} servers responded (library holds ${configs.length} configs)',
@@ -357,7 +360,7 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
                         ],
                         IconButton(
                           icon: const Icon(Icons.play_arrow),
-                          onPressed: () => _configController.testConfig(config),
+                          onPressed: _isTesting ? null : () => _configController.testConfig(config),
                           tooltip: 'Test single config'.tr,
                         ),
                       ],

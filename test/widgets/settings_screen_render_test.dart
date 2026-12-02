@@ -17,6 +17,7 @@ import 'package:hive/hive.dart';
 import 'package:blackout_kit_mobile/controllers/config_controller.dart';
 import 'package:blackout_kit_mobile/controllers/connection_controller.dart';
 import 'package:blackout_kit_mobile/models/config.dart';
+import 'package:blackout_kit_mobile/models/test_result.dart';
 import 'package:blackout_kit_mobile/screens/root_screen.dart';
 import 'package:blackout_kit_mobile/screens/home_screen.dart';
 import 'package:blackout_kit_mobile/screens/library_screen.dart';
@@ -46,8 +47,25 @@ class _NoEngines extends VPNService {
       EngineAvailability.fromMap(const <String, dynamic>{});
 }
 
+class _ScreenTester extends TesterService {
+  bool failBenchmark = false;
+
+  @override
+  Future<List<TestResult>> testConfigsConcurrently(
+    List<Config> configs, {
+    int concurrency = 6,
+    int attempts = TesterService.defaultAttempts,
+    Duration timeout = TesterService.defaultTimeout,
+  }) async {
+    if (failBenchmark) throw StateError('synthetic private detail');
+    return super.testConfigsConcurrently(configs,
+        concurrency: concurrency, attempts: attempts, timeout: timeout);
+  }
+}
+
 void main() {
   late Directory dir;
+  late _ScreenTester screenTester;
 
   setUpAll(() async {
     dir = await Directory.systemTemp.createTemp('bk_settings_screen');
@@ -70,7 +88,7 @@ void main() {
     Get.put<ConfigController>(ConfigController(
       configService: service,
       githubService: GitHubService(),
-      testerService: TesterService(),
+      testerService: screenTester = _ScreenTester(),
     ));
     Get.put<UpdateService>(UpdateService());
     Get.put<VPNService>(_NoEngines());
@@ -371,6 +389,48 @@ void main() {
     await tester.pump();
     // Keep teardown explicit: GetX controllers must not retain timers.
     expect(controller.operationInFlight, isFalse);
+  });
+
+
+  testWidgets('failed benchmark never reports completion or exposes exception',
+      (tester) async {
+    final settings = Get.find<SettingsController>();
+    settings.autoConnect.value = false;
+    settings.autoTestIntervalMinutes.value = 0;
+    final configs = Get.find<ConfigController>();
+    final profile = ConfigParser.parse(
+      'vless://11111111-2222-3333-4444-555555555555@fixture.invalid:443?security=tls&type=tcp#UI-fixture',
+    )!;
+    configs.allConfigs.assignAll([profile]);
+    configs.testResults[profile.getHash()] =
+        TestResult.success(configHash: profile.getHash(), latencyMs: 20);
+    screenTester.failBenchmark = true;
+    Get.put(ConnectionController(
+      vpnService: Get.find<VPNService>(),
+      testerService: screenTester,
+      killSwitchService: KillSwitchService(),
+      dnsLeakPreventionService: DNSLeakPreventionService(),
+      splitTunnelingService: SplitTunnelingService(),
+      debugService: DebugService(),
+    ), permanent: true);
+    addTearDown(() => Get.delete<ConnectionController>(force: true));
+    await tester.pumpWidget(GetMaterialApp(
+      translations: LocalizationService(),
+      locale: const Locale('en'),
+      home: const SpeedTestScreen(),
+    ));
+    await tester.pump();
+    await tester.tap(find.text('Test All'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text('Benchmark Failed'), findsOneWidget);
+    expect(find.text('Benchmark Complete'), findsNothing);
+    expect(find.textContaining('synthetic private detail'), findsNothing);
+    expect(find.text('Test All'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump();
   });
 
 }

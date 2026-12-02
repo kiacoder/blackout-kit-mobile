@@ -68,4 +68,24 @@ if (!(Invoke-MihomoCleanupStep 'synthetic success' { 'ignored output' })) {
     throw 'Successful subsequent cleanup was rejected'
 }
 $count++
+
+if ((Get-MihomoProbeFailureSummary @(
+    'OPENVPN_CANDIDATE_FAIL phase=mihomo-performance type=PerformanceFailure stage=direct-network',
+    'INSTRUMENTATION_CODE: 0'
+)) -cne 'code=0 kind=unclassified stage=direct-network') { throw 'Stage evidence missing' }
+$count++
+if ((Get-MihomoProbeFailureSummary @(
+    'INSTRUMENTATION_RESULT: shortMsg=Process crashed.', 'INSTRUMENTATION_CODE: 0'
+)) -cne 'code=0 kind=process-crashed stage=unknown') { throw 'Crash evidence missing' }
+$count++
+if ((Get-MihomoProbeFailureSummary @(
+    'INSTRUMENTATION_RESULT: shortMsg=synthetic-secret',
+    'OPENVPN_CANDIDATE_FAIL phase=mihomo-performance type=PerformanceFailure stage=synthetic-secret',
+    'INSTRUMENTATION_CODE: synthetic-secret'
+)) -cne 'code=invalid kind=instrumentation-error stage=unknown') { throw 'Raw evidence escaped' }
+$count++
+if ((Get-MihomoProbeFailureSummary @('INSTRUMENTATION_CODE: -1','INSTRUMENTATION_CODE: 0')) -cne 'code=multiple kind=unclassified stage=unknown') {
+    throw 'Ambiguous status not retained'
+}
+$count++
 Write-Output "MIHOMO_PROBE_RESULT_TESTS_PASS $count"

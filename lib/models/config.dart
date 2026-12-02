@@ -2185,22 +2185,38 @@ class MihomoConfig extends Config {
         if (++nodes > 20000) throw const FormatException('Document expansion limit');
         if (depth > 32) throw const FormatException('Document nesting limit');
         if (value is Map) {
-          return value.map((k, v) {
-          if (k is! String) throw const FormatException('String keys required');
-          return MapEntry(k, plain(v, depth + 1));
-        });
+          return Map<String, dynamic>.unmodifiable(value.map((k, v) {
+            if (k is! String) throw const FormatException('String keys required');
+            return MapEntry(k, plain(v, depth + 1));
+          }));
         }
-        if (value is List) return value.map((v) => plain(v, depth + 1)).toList();
-        if (value == null || value is String || value is num || value is bool) return value;
+        if (value is List) {
+          return List<dynamic>.unmodifiable(value.map((v) => plain(v, depth + 1)));
+        }
+        if (value == null || value is String || value is bool) return value;
+        if (value is num && value.isFinite) return value;
         throw const FormatException('Invalid document value');
       }
       // YAML is also a JSON superset; use one duplicate-key-aware parser.
       final value = plain(loadYaml(text), 0);
       if (value is! Map || (value['proxies'] is! List && value['proxy-providers'] is! Map)) return null;
-      return MihomoConfig._(text, customName ?? 'Mihomo profile', Map<String, dynamic>.from(value));
+      return MihomoConfig._(text, customName ?? 'Mihomo profile', Map<String, dynamic>.unmodifiable(value));
     } catch (_) {
       return null; // Never echo credentials from parser exceptions.
     }
+  }
+
+  // Syntax admission only. Redirect handling, DNS resolution and TLS remain
+  // native-engine responsibilities; this is not an SSRF or reachability check.
+  static bool _validProviderUrl(Object? raw) {
+    if (raw is! String || raw.isEmpty ||
+        raw.codeUnits.any((c) => c <= 32 || c == 127 || c == 92)) {
+      return false;
+    }
+    final uri = Uri.tryParse(raw);
+    return uri != null && uri.scheme == 'https' && uri.hasAuthority &&
+        uri.host.isNotEmpty && !uri.authority.contains('@') &&
+        !uri.hasFragment && uri.port >= 1 && uri.port <= 65535;
   }
 
   /// SOCKS-bridge mode only. Keep proxy groups/rules intact, but the Android
@@ -2213,14 +2229,19 @@ class MihomoConfig extends Config {
     }
     for (final key in ['proxy-providers', 'rule-providers']) {
       final providers = data[key];
-      if (providers is! Map) continue;
+      if (!data.containsKey(key)) continue;
+      if (providers is! Map) {
+        throw ArgumentError('Provider inventory must be a mapping.');
+      }
       for (final entry in providers.entries) {
         final value = entry.value;
         if (value is! Map || value['type'] != 'http' ||
-            Uri.tryParse(value['url']?.toString() ?? '')?.scheme != 'https') {
-          throw ArgumentError('Only HTTPS providers are supported; local file providers are refused.');
+            !_validProviderUrl(value['url'])) {
+          throw ArgumentError('Only absolute HTTPS provider URLs without user information or fragments are supported.');
         }
-        final identity = sha256.convert(utf8.encode('$key:${entry.key}:${value['url']}'));
+        // Encode the tuple unambiguously; provider names and URLs can contain
+        // delimiters. Never place either raw value in a filesystem path.
+        final identity = sha256.convert(utf8.encode(jsonEncode([key, entry.key, value['url']])));
         value['path'] = 'providers/$identity.yaml';
       }
     }
@@ -2236,6 +2257,9 @@ class MihomoConfig extends Config {
       'authentication': <String>[], 'log-level': 'warning',
     });
     final dns = data['dns'];
+    if (data.containsKey('dns') && dns is! Map) {
+      throw ArgumentError('DNS configuration must be a mapping.');
+    }
     if (dns is Map) {
       dns.remove('listen'); // No extra listening socket outside the VPN owner.
       if (dns['enhanced-mode'] == 'fake-ip') {

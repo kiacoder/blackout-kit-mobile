@@ -13,10 +13,19 @@ class OpenVpnProfile {
 
   /// Detect standard encrypted PEM formats within the inline key block.
   static bool needsKeyPassword(String text) {
-    final key = RegExp(r'<key>\s*([\s\S]*?)</key>').firstMatch(text)?.group(1);
-    return key != null &&
-        (key.contains('-----BEGIN ENCRYPTED PRIVATE KEY-----') ||
-            key.contains('Proc-Type: 4,ENCRYPTED'));
+    // Match whole inline-tag lines, not tag-like text inside a comment.
+    final key = RegExp(
+            r'^[ \t]*<key>[ \t]*\r?\n([\s\S]*?)^[ \t]*</key>[ \t]*\r?$',
+            multiLine: true)
+        .firstMatch(text)
+        ?.group(1);
+    if (key == null) return false;
+    return RegExp(r'^[ \t]*-----BEGIN ENCRYPTED PRIVATE KEY-----[ \t]*\r?$',
+                multiLine: true)
+            .hasMatch(key) ||
+        RegExp(r'^[ \t]*Proc-Type:[ \t]*4,[ \t]*ENCRYPTED[ \t]*\r?$',
+                multiLine: true)
+            .hasMatch(key);
   }
 
   static OpenVpnProfile? parse(String text) {

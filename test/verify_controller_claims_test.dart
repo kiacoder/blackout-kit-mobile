@@ -599,6 +599,38 @@ Endpoint = 127.0.0.1:9
       expect(vpn.disconnectCalls, 0);
     });
 
+    test('watchdog interval updates immediately and is disposed on close', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final settings = Get.find<SettingsController>();
+      settings.autoConnect.value = false;
+      settings.autoTestIntervalMinutes.value = 0;
+      final controller = _controller(_RecordingVpnService());
+      controller.onInit();
+      try {
+        controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        settings.autoTestIntervalMinutes.value = 1;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isTrue);
+        settings.autoTestIntervalMinutes.value = 0;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+        settings.autoTestIntervalMinutes.value = 2;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isTrue);
+      } finally {
+        controller.onClose();
+      }
+      settings.autoTestIntervalMinutes.value = 3;
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.debugLivenessTimerActive, isFalse);
+    });
+
     test('late failed liveness probe cannot disconnect a replacement tunnel', () async {
       final vpn = _RecordingVpnService();
       final settings = Get.find<SettingsController>();

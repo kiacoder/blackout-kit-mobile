@@ -41,6 +41,20 @@ void main() {
         isFalse);
   });
 
+  test('legacy PEM spacing and CRLF prompt for a key password', () {
+    const key = '<key>\r\n-----BEGIN RSA PRIVATE KEY-----\r\n'
+        'Proc-Type: 4, ENCRYPTED\r\n</key>\r\n';
+    expect(OpenVpnProfile.needsKeyPassword(key), isTrue);
+    expect(
+        OpenVpnProfile.needsKeyPassword(
+            '# <key>\n# -----BEGIN ENCRYPTED PRIVATE KEY-----\n# </key>'),
+        isFalse);
+    expect(
+        OpenVpnProfile.needsKeyPassword(
+            '<key>\nfixture Proc-Type: 4,ENCRYPTED\n</key>'),
+        isFalse);
+  });
+
   test('empty, NUL and oversized UTF8 credentials rejected', () {
     for (final credentials in [
       OpenVpnCredentials('', 'fixture'),

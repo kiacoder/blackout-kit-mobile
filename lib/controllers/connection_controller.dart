@@ -186,6 +186,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   /// Foreground-only liveness watchdog (see [_startLivenessWatchdog]).
   Timer? _livenessTimer;
+  Worker? _livenessIntervalWorker;
   bool _livenessInFlight = false;
   bool _foreground = true;
   int _lifecycleEpoch = 0;
@@ -238,6 +239,12 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     // user revoked the VPN in system settings, or another VPN app took over.
     vpnService.onStatusChanged = _onNativeStatus;
     reconcileWithNativeService().then((_) => _maybeAutoConnect());
+    if (Get.isRegistered<SettingsController>()) {
+      _livenessIntervalWorker = ever<int>(
+        Get.find<SettingsController>().autoTestIntervalMinutes,
+        (_) => _startLivenessWatchdog(),
+      );
+    }
     _startLivenessWatchdog();
   }
 
@@ -407,7 +414,9 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// process is not the same as starting a new one.
   Future<void> _maybeAutoConnect() async {
     try {
-      if (isConnected || nativeTunnelHeld.value || nativeCleanupPending.value || !_canAdopt) return;
+      if (_closed || _operationInFlight || isConnected ||
+          nativeTunnelHeld.value || nativeCleanupPending.value ||
+          nativeRecovering.value || !_canAdopt) return;
       final settings = Get.find<SettingsController>();
       if (!settings.autoConnect.value) return;
       final configController = Get.find<ConfigController>();
@@ -454,6 +463,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     _sessionEpoch++;
     WidgetsBinding.instance.removeObserver(this);
     vpnService.onStatusChanged = null;
+    _livenessIntervalWorker?.dispose();
+    _livenessIntervalWorker = null;
     _stopLivenessWatchdog();
     _stopUptimeCounter();
     debugService.logInfo('ConnectionController closing');

@@ -1,3 +1,5 @@
+import 'dart:io' show InternetAddress, InternetAddressType;
+
 import 'package:get/get.dart';
 import 'package:logger/logger.dart';
 import '../models/config.dart';
@@ -11,6 +13,27 @@ class EngineCapabilityPolicy {
   final VPNService vpnService;
   final Logger _log;
   final _engineAvailability = Rx<EngineAvailability?>(null);
+  Future<EngineAvailability>? _pendingRefresh;
+
+  Future<EngineAvailability> _readAvailability() async {
+    final availability = await vpnService.getEngineInfo();
+    _engineAvailability.value = availability;
+    return availability;
+  }
+
+  /// Concurrent callers share one probe. Subsequent requests still refresh
+  /// because native runtime-family availability may change between attempts.
+  Future<EngineAvailability> _refresh() async {
+    final active = _pendingRefresh;
+    if (active != null) return active;
+    final pending = _readAvailability();
+    _pendingRefresh = pending;
+    try {
+      return await pending;
+    } finally {
+      _pendingRefresh = null;
+    }
+  }
 
   bool get mihomoDirectIpv6Available =>
       _engineAvailability.value?.mihomoDirectIpv6Available == true;
@@ -20,14 +43,13 @@ class EngineCapabilityPolicy {
   /// Fails open: if the capability probe errors, every config is returned and
   /// the native per-connect check still guards the actual attempt.
   Future<List<Config>> servableConfigs(List<Config> configs) async {
+    final EngineAvailability availability;
     try {
-      _engineAvailability.value = await vpnService.getEngineInfo();
+      availability = await _refresh();
     } catch (e) {
       _log.w('Engine capability probe failed, testing all configs');
       return configs;
     }
-
-    final availability = _engineAvailability.value!;
     if (!availability.isKnown) return configs;
 
     final servable =
@@ -57,7 +79,7 @@ class EngineCapabilityPolicy {
   /// something the app already knew.
   Future<void> ensureEngineAvailability() async {
     try {
-      _engineAvailability.value = await vpnService.getEngineInfo();
+      await _refresh();
     } catch (_) {
       _log.w('Engine capability probe failed');
     }
@@ -70,13 +92,7 @@ class EngineCapabilityPolicy {
   /// null and let the native layer produce the real diagnostic, rather than
   /// blocking a connection that might have worked.
   Future<String?> engineRefusal(Config config) async {
-    try {
-      _engineAvailability.value = await vpnService.getEngineInfo();
-    } catch (e) {
-      _log.w('Engine capability probe failed, continuing');
-      return null;
-    }
-
+    // Static profile restrictions do not depend on a working capability probe.
     // Transports the bundled Xray core has no package for. It resolves the
     // transport by name at start-up, so a config carrying one of these fails
     // with "Xray core rejected the configuration" - after the consent dialog
@@ -89,22 +105,23 @@ class EngineCapabilityPolicy {
     if (config is VlessConfig &&
         (config.security.isEmpty || config.security.toLowerCase() == 'none')) {
       final addr = config.address.trim();
-      final isIp =
-          RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(addr) || addr.contains(':');
-      final isPrivate = addr.startsWith('10.') ||
-          addr.startsWith('192.168.') ||
-          addr.startsWith('127.') ||
-          addr.startsWith('172.16.') ||
-          addr.startsWith('172.17.') ||
-          addr.startsWith('172.18.') ||
-          addr.startsWith('172.19.') ||
-          addr.startsWith('172.2') ||
-          addr.startsWith('172.30.') ||
-          addr.startsWith('172.31.') ||
-          addr == 'localhost';
-      final hasDomainHost = config.host != null &&
-          config.host!.isNotEmpty &&
-          !RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(config.host!);
+      final parsed = InternetAddress.tryParse(addr);
+      final isIp = parsed != null ||
+          RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(addr) ||
+          addr.contains(':');
+      final bytes =
+          parsed?.type == InternetAddressType.IPv4 ? parsed!.rawAddress : null;
+      final isPrivate = bytes != null &&
+          (bytes[0] == 10 ||
+              bytes[0] == 127 ||
+              (bytes[0] == 192 && bytes[1] == 168) ||
+              (bytes[0] == 172 && bytes[1] >= 16 && bytes[1] <= 31));
+      final host = config.host?.trim() ?? '';
+      final hasDomainHost = host.isNotEmpty &&
+          !host.contains(':') &&
+          !RegExp(r'^\d+\.\d+\.\d+\.\d+$').hasMatch(host) &&
+          InternetAddress.tryParse(host) == null &&
+          RegExp(r'^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+\.?$').hasMatch(host);
       if (isIp && !isPrivate && !hasDomainHost) {
         return LocalizationService.t('vless_plaintext_public_ip_refusal');
       }
@@ -121,7 +138,13 @@ class EngineCapabilityPolicy {
           'Use a ws, grpc, httpupgrade or xhttp link instead.';
     }
 
-    final availability = _engineAvailability.value!;
+    final EngineAvailability availability;
+    try {
+      availability = await _refresh();
+    } catch (_) {
+      _log.w('Engine capability probe failed, continuing');
+      return null;
+    }
     if (!availability.isKnown) return null;
     if (availability.canConnect(config.protocol)) return null;
     if (availability.restartRequiredProtocols.contains(config.protocol)) {
@@ -135,5 +158,4 @@ class EngineCapabilityPolicy {
     return "'${config.protocol}' cannot be dialled by this build: no engine that "
         'serves it is bundled. Supported here: $supportedLabel.';
   }
-
 }

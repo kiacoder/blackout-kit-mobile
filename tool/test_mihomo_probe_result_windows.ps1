@@ -88,4 +88,15 @@ if ((Get-MihomoProbeFailureSummary @('INSTRUMENTATION_CODE: -1','INSTRUMENTATION
     throw 'Ambiguous status not retained'
 }
 $count++
+
+# Android pretty mode omits the final code when a stream result exists.
+# Keep the acceptance gate strict and require raw mode for both invocations.
+Expect-Refusal { Assert-MihomoProbeResult @('MIHOMO_PERF_PASS') 'MIHOMO_PERF_PASS' }
+$runnerSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'test_mihomo_android_emulator_windows.ps1') -Raw
+$invocations = [regex]::Matches($runnerSource, '(?m)^\s*& \$exe -s \$serial shell am instrument [^\r\n]+')
+if ($invocations.Count -ne 2) { throw 'Unexpected instrumentation invocation inventory' }
+foreach ($invocation in $invocations) {
+    if ($invocation.Value -notmatch 'am instrument -w -r -e mode') { throw 'Raw instrumentation mode missing' }
+}
+$count++
 Write-Output "MIHOMO_PROBE_RESULT_TESTS_PASS $count"

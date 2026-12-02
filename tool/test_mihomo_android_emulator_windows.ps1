@@ -109,7 +109,7 @@ try {
     }
     function Invoke-BoundedProbe([string]$mode, [int]$timeoutSeconds, [string]$passMarker) {
         $probeJob = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
-            & $exe -s $serial shell am instrument -w -e mode $mode $runner
+            & $exe -s $serial shell am instrument -w -r -e mode $mode $runner
             if ($LASTEXITCODE -ne 0) { throw 'ADB instrumentation transport failed' }
         } -ArgumentList $adb,$Serial,$probeRunner,$mode
         $output = @()
@@ -146,7 +146,7 @@ try {
     $runner = "$engine.test/com.blackoutkit.vpn.MihomoEmulatorAcceptance"
     $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } elseif ($Performance) { 'performance' } else { 'normal' }
     $job = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
-        & $exe -s $serial shell am instrument -w -e mode $mode $runner
+        & $exe -s $serial shell am instrument -w -r -e mode $mode $runner
         if ($LASTEXITCODE -ne 0) { throw 'Service instrumentation transport failed' }
     } -ArgumentList $adb,$Serial,$runner,$serviceMode
     $ready = $false

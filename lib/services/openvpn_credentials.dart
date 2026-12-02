@@ -17,10 +17,11 @@ class OpenVpnCredentials {
 
   bool get valid => validFor(interactive: true, encryptedKey: false);
 
+  /// The persisted login excludes the separate session-only key password.
+  bool get validLogin => _valid(username) && _valid(password);
+
   bool validFor({required bool interactive, required bool encryptedKey}) =>
-      (interactive
-          ? _valid(username) && _valid(password)
-          : username.isEmpty && password.isEmpty) &&
+      (interactive ? validLogin : username.isEmpty && password.isEmpty) &&
       (encryptedKey ? _valid(keyPassword) : keyPassword.isEmpty);
 
   static bool _valid(Uint8List bytes) =>

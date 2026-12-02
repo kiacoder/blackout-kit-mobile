@@ -26,8 +26,15 @@ void main() {
       await expectLater(
           service.updateOpenVpnLogin(profile, credentials), throwsStateError);
       expect(await service.saveConfig(profile), isTrue);
-      await service.updateOpenVpnLogin(profile, credentials);
+      final pending = service.updateOpenVpnLogin(profile, credentials);
       credentials.clear();
+      await pending;
+      final invalid = OpenVpnCredentials('fixture-account', 'bad\u0000login', remember: true);
+      try {
+        await expectLater(service.updateOpenVpnLogin(profile, invalid), throwsStateError);
+      } finally {
+        invalid.clear();
+      }
       await Hive.close();
       final bytes =
           await File('${directory.path}/configs_v2.hive').readAsBytes();

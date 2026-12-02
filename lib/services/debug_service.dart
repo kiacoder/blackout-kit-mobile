@@ -71,6 +71,36 @@ class DebugService extends GetxService {
   /// source, delete a config, fetch results — goes through here so the logs
   /// screen can answer "what happened?" without a debugger attached.
   void logAction(String action, [Map<String, dynamic>? details]) {
+    // The event identifier is a separate input boundary: never treat an
+    // arbitrary string as an action name, even if its fields are safe.
+    const safeActions = {
+      'source_enabled',
+      'source_disabled',
+      'source_fetched',
+      'source_removed',
+      'batch_test_started',
+      'config_tested',
+      'config_deleted',
+      'tunnel_lost',
+      'auto_connect',
+      'liveness_failed',
+      'state_reconciled',
+      'scan_started',
+      'scan_verified',
+      'scan_exhausted',
+      'connected',
+      'connect_failed',
+      'disconnected',
+      'setting_auto_connect',
+      'setting_auto_select_fastest',
+      'setting_site_check',
+      'setting_core_debug_logs',
+      'setting_site_check_urls',
+    };
+    if (!safeActions.contains(action)) {
+      log('Unrecognized diagnostic action withheld', level: Level.info);
+      return;
+    }
     // Keep only known aggregate counters and boolean settings. Free-form
     // identifiers, URLs, error strings and nested objects never enter exports.
     const safeKeys = {

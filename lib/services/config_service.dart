@@ -284,9 +284,13 @@ class ConfigService {
     return null;
   }
 
-  Future<void> updateOpenVpnLogin(OpenVpnConfig config, OpenVpnCredentials credentials) {
-    // Decode synchronously before entering the mutation queue. Caller owns
-    // the mutable buffers and can clear them as soon as this completes.
+  Future<void> updateOpenVpnLogin(OpenVpnConfig config, OpenVpnCredentials credentials) async {
+    // Validate and capture the same immutable login snapshot before queuing.
+    // Later mutations of the caller's byte buffers cannot change admission.
+    // Key-password admission belongs to the connection, not login storage.
+    if (credentials.remember && !credentials.validLogin) {
+      throw StateError('Invalid saved login');
+    }
     final login = credentials.remember
         ? {'username': utf8.decode(credentials.username),
            'password': utf8.decode(credentials.password)}
@@ -295,11 +299,6 @@ class ConfigService {
       if (!canRememberOpenVpn(config)) {
         if (login != null) throw StateError('Encrypted profile unavailable');
         return;
-      }
-      if (login != null &&
-          !credentials.validFor(interactive: true,
-              encryptedKey: credentials.keyPassword.isNotEmpty)) {
-        throw StateError('Invalid saved login');
       }
       final key = 'config_${config.getHash()}';
       final next = Map<dynamic, dynamic>.of(_configBox.get(key)!);

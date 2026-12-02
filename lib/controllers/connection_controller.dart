@@ -12,6 +12,7 @@ import 'config_controller.dart';
 import 'settings_controller.dart';
 import '../models/config.dart';
 import '../models/openvpn_profile.dart';
+import '../services/openvpn_credentials.dart';
 import '../widgets/openvpn_credentials_dialog.dart';
 import '../models/test_result.dart';
 import '../services/localization_service.dart';
@@ -618,8 +619,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         // Nothing to resolve: a DNS-only interface has no exit to describe.
         if (!dnsOnlySession) _fetchConnectedIP();
 
-        _log.i('Adopted a running native tunnel'
-            '${config != null ? " (${config.displayName})" : ""}');
+        // Imported display names may themselves contain credentials or URLs.
+        _log.i('Adopted a running native tunnel');
         debugService.logAction('state_reconciled', {
           'adopted': true,
           'config': name ?? 'unknown',
@@ -1224,10 +1225,14 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         final canRemember = interactive && library?.canRememberOpenVpn(config) == true;
         final saved = canRemember ? library?.readOpenVpnLogin(config) : null;
         final context = Get.context;
-        final credentials = context == null || !context.mounted ? null :
-            await requestOpenVpnCredentials(context, interactive: interactive,
-                encryptedKey: encryptedKey, canRemember: canRemember, saved: saved);
-        saved?.clear();
+        final OpenVpnCredentials? credentials;
+        try {
+          credentials = context == null || !context.mounted ? null :
+              await requestOpenVpnCredentials(context, interactive: interactive,
+                  encryptedKey: encryptedKey, canRemember: canRemember, saved: saved);
+        } finally {
+          saved?.clear();
+        }
         if (credentials == null || _cancelRequested) {
           credentials?.clear();
           state.value = ConnectionState.idle;

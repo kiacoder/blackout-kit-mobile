@@ -3,9 +3,11 @@
 /// Handles connect, disconnect, and status checks.
 library;
 
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:logger/logger.dart';
 import '../models/config.dart';
 import '../models/openvpn_profile.dart';
@@ -83,8 +85,31 @@ class VPNService {
     }
   }
 
+  Future<void>? _startupNotificationPermission;
+
+  /// Request the notification grant after drawing the initial UI. Keep VPN
+  /// consent serialized with it, even if a connect is requested immediately.
+  Future<void> scheduleStartupNotificationPermission() {
+    final existing = _startupNotificationPermission;
+    if (existing != null) return existing;
+    final completion = Completer<void>();
+    _startupNotificationPermission = completion.future;
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      try {
+        await requestNotificationPermission();
+      } catch (_) {
+        // Notification permission is optional; do not block VPN consent.
+      } finally {
+        completion.complete();
+      }
+    });
+    return completion.future;
+  }
+
   Future<bool> prepare() async {
     try {
+      final startup = _startupNotificationPermission;
+      if (startup != null) await startup;
       final result = await platform.invokeMethod<bool>('prepare');
       return result ?? false;
     } on PlatformException catch (e) {

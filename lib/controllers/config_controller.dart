@@ -90,7 +90,33 @@ class ConfigController extends GetxController {
   (String, String, String, String, int)? _filteredCacheKey;
   List<Config> _filteredCache = const [];
 
+  int _visibilityEpoch = 0;
+  int _cachedVisibilityEpoch = -1;
+  List<Config> _visibleCache = const [];
+  int _cachedStatsEpoch = -1;
+  Map<String, dynamic> _statsCache = const {};
+
   void _invalidateFilterCache() => _filterEpoch++;
+  void _invalidateVisibility() {
+    _visibilityEpoch++;
+    _invalidateFilterCache();
+  }
+
+  Future<void>? _initFuture;
+  Future<void>? _emptyRefreshFuture;
+
+  /// Single-flight initial hydration; callers must not auto-connect or fetch
+  /// sources until the persisted ownership and source preferences are loaded.
+  Future<void> initialize() => _initFuture ??= _initializeLibrary();
+
+  Future<void> refreshEmptyLibraryOnce() =>
+      _emptyRefreshFuture ??= _refreshEmptyLibrary();
+
+  Future<void> _refreshEmptyLibrary() async {
+    await initialize();
+    if (_closed || configService.isVaultLocked || allConfigs.isNotEmpty) return;
+    await fetchFromAllSources();
+  }
 
   final Map<String, TestResult> _pendingPersist = {};
   final List<Worker> _filterWorkers = [];
@@ -217,20 +243,24 @@ class ConfigController extends GetxController {
   @override
   Future<void> onInit() async {
     super.onInit();
+    await initialize();
+  }
 
+  Future<void> _initializeLibrary() async {
+    if (_closed) return;
     // Anything that changes the config list or the measurements behind the
     // "speed" ordering invalidates the memoised filtered list. Watching the
     // observables covers every write path — loadConfigs, the testers, deletes —
     // without each of them having to remember to invalidate by hand.
-    _filterWorkers.add(ever(allConfigs, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(allConfigs, (_) => _invalidateVisibility()));
     _filterWorkers.add(ever(testResults, (_) => _invalidateFilterCache()));
     // visibleConfigs also depends on which sources are enabled, and toggling a
     // source replaces the list without touching allConfigs - so the cached
     // filter result kept showing a disabled repository's configs until some
     // unrelated change happened to invalidate it.
-    _filterWorkers.add(ever(sources, (_) => _invalidateFilterCache()));
-    _filterWorkers.add(ever(sourceIdByHash, (_) => _invalidateFilterCache()));
-    _filterWorkers.add(ever(sourceIdsByHash, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(sources, (_) => _invalidateVisibility()));
+    _filterWorkers.add(ever(sourceIdByHash, (_) => _invalidateVisibility()));
+    _filterWorkers.add(ever(sourceIdsByHash, (_) => _invalidateVisibility()));
     _filterWorkers.add(ever(savedAtByHash, (_) => _invalidateFilterCache()));
 
     // Persist measurements so a restart does not wipe the tester back to
@@ -250,7 +280,7 @@ class ConfigController extends GetxController {
 
     // Load existing data
     await loadConfigs();
-    await loadSources();
+    if (!_closed) await loadSources();
   }
 
   /// Load all configs from storage
@@ -283,14 +313,32 @@ class ConfigController extends GetxController {
   /// the scanner and all testing, but the stored records are untouched:
   /// re-enabling the source brings every config straight back.
   List<Config> get visibleConfigs {
-    final enabled = sources.where((s) => s.isEnabled).map((s) => s.id).toSet();
-    return allConfigs.where((c) {
+    // Read every Rx even on a cache hit, so Obx retains its subscriptions.
+    final profiles = allConfigs;
+    final sourceList = sources;
+    final owners = sourceIdsByHash;
+    final legacyOwners = sourceIdByHash;
+    profiles.length;
+    sourceList.length;
+    owners.length;
+    legacyOwners.length;
+    final cacheEnabled = _filterWorkers.isNotEmpty;
+    if (cacheEnabled && _cachedVisibilityEpoch == _visibilityEpoch) {
+      return _visibleCache;
+    }
+    final enabled = sourceList.where((s) => s.isEnabled).map((s) => s.id).toSet();
+    final visible = List<Config>.unmodifiable(profiles.where((c) {
       final hash = c.getHash();
-      final ids = sourceIdsByHash[hash] ??
-          (sourceIdByHash[hash] == null ? const <String>{} : {sourceIdByHash[hash]!});
-      if (ids.isEmpty) return true;
-      return ids.any(enabled.contains);
-    }).toList();
+      final ids = owners[hash];
+      if (ids != null) return ids.isEmpty || ids.any(enabled.contains);
+      final owner = legacyOwners[hash];
+      return owner == null || enabled.contains(owner);
+    }));
+    if (cacheEnabled) {
+      _visibleCache = visible;
+      _cachedVisibilityEpoch = _visibilityEpoch;
+    }
+    return visible;
   }
 
   /// Load all sources
@@ -524,6 +572,13 @@ class ConfigController extends GetxController {
   List<Config> getFilteredConfigs() {
     final key = (filterProtocol.value, filterSource.value,
         sortBy.value, searchQuery.value.trim().toLowerCase(), _filterEpoch);
+    // Cache hits still need the same reactive dependencies as a rebuild.
+    allConfigs.length;
+    sources.length;
+    sourceIdByHash.length;
+    sourceIdsByHash.length;
+    savedAtByHash.length;
+    testResults.length;
     if (key == _filteredCacheKey) return _filteredCache;
 
     final filtered = _computeFilteredConfigs();
@@ -540,7 +595,7 @@ class ConfigController extends GetxController {
   }
 
   List<Config> _computeFilteredConfigs() {
-    var filtered = visibleConfigs;
+    var filtered = List<Config>.of(visibleConfigs);
 
     // Search across the display fields without repeated Hive reads. Resolve
     // source labels from the already-loaded source and attribution maps.
@@ -724,9 +779,11 @@ class ConfigController extends GetxController {
         _log.w('Storage did not delete config');
         return false;
       }
-      allConfigs.remove(config);
-      testResults.remove(config.getHash());
-      _pendingPersist.remove(config.getHash());
+      final hash = config.getHash();
+      // The detail sheet may retain a pre-refresh instance of this profile.
+      allConfigs.removeWhere((stored) => stored.getHash() == hash);
+      testResults.remove(hash);
+      _pendingPersist.remove(hash);
 
       // A deleted config must not stay "connected". The tunnel kept running
       // with no library record behind it, so the UI showed a live session for
@@ -754,26 +811,40 @@ class ConfigController extends GetxController {
   /// Get config statistics
   Map<String, dynamic> getStats() {
     final visible = visibleConfigs;
-    final working = visible
-        .where((c) => testResults[c.getHash()]?.isWorking ?? false)
-        .length;
-    final tested = visible
-        .where((c) => testResults.containsKey(c.getHash()))
-        .length;
-
-    final protocols = visible.map((c) => c.protocol).toSet().toList();
-
-    return {
+    final results = testResults;
+    results.length;
+    final storedCount = allConfigs.length;
+    final sourceList = sources;
+    sourceList.length;
+    final cacheEnabled = _filterWorkers.isNotEmpty;
+    if (cacheEnabled && _cachedStatsEpoch == _filterEpoch) return _statsCache;
+    var tested = 0;
+    var working = 0;
+    final protocols = <String>{};
+    for (final config in visible) {
+      protocols.add(config.protocol);
+      final result = results[config.getHash()];
+      if (result != null) {
+        tested++;
+        if (result.isWorking) working++;
+      }
+    }
+    final stats = Map<String, dynamic>.unmodifiable({
       // What the user can see and use right now — NOT the raw stored count,
       // which includes configs from disabled sources.
       'total': visible.length,
-      'stored': allConfigs.length,
+      'stored': storedCount,
       'tested': tested,
       'working': working,
-      'protocols': protocols,
-      'sources': sources.where((s) => s.isEnabled).length,
+      'protocols': List<String>.unmodifiable(protocols),
+      'sources': sourceList.where((s) => s.isEnabled).length,
       'average_reliability':
-        testerService.getAverageReliability(testResults.values.toList()),
-    };
+        testerService.getAverageReliability(results.values.toList()),
+    });
+    if (cacheEnabled) {
+      _statsCache = stats;
+      _cachedStatsEpoch = _filterEpoch;
+    }
+    return stats;
   }
 }

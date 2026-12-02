@@ -54,6 +54,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// addresses + locations shown on the home screen. Null keeps those rows
   /// hidden.
   final IpInfoService? ipInfoService;
+  final Future<void>? startupPermission;
   final Logger _log;
 
   // Observable state
@@ -208,6 +209,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     required this.debugService,
     this.siteCheckService,
     this.ipInfoService,
+    this.startupPermission,
     Logger? logger,
   }) : _log = logger ?? Logger();
 
@@ -414,6 +416,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// process is not the same as starting a new one.
   Future<void> _maybeAutoConnect() async {
     try {
+      if (startupPermission != null) await startupPermission;
       if (_closed || _operationInFlight || isConnected ||
           nativeTunnelHeld.value || nativeCleanupPending.value ||
           nativeRecovering.value || !_canAdopt) return;

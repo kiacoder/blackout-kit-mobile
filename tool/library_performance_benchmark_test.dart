@@ -129,6 +129,64 @@ void main() {
           oldWrite.add(await measureWrite(false, 20 + i));
         }
       }
+      // Match the old Home stats path, which reconstructed visibility and
+      // walked the library repeatedly even when all inputs were unchanged.
+      await controller.initialize();
+      controller.sources.value = const [
+        ConfigSource(id: 's1', name: 'One', owner: 'fixture', repo: 'one'),
+        ConfigSource(id: 's2', name: 'Two', owner: 'fixture', repo: 'two'),
+      ];
+      Map<String, dynamic> legacyStats() {
+        final enabled = controller.sources
+            .where((s) => s.isEnabled)
+            .map((s) => s.id)
+            .toSet();
+        final visible = controller.allConfigs.where((c) {
+          final ids = controller.sourceIdsByHash[c.getHash()];
+          return ids == null || ids.isEmpty || ids.any(enabled.contains);
+        }).toList();
+        return {
+          'total': visible.length,
+          'stored': controller.allConfigs.length,
+          'tested': visible
+              .where((c) => controller.testResults.containsKey(c.getHash()))
+              .length,
+          'working': visible
+              .where((c) =>
+                  controller.testResults[c.getHash()]?.isWorking ?? false)
+              .length,
+          'protocols': visible.map((c) => c.protocol).toSet().toList(),
+          'sources': controller.sources.where((s) => s.isEnabled).length,
+          'average_reliability': controller.testerService
+              .getAverageReliability(controller.testResults.values.toList()),
+        };
+      }
+
+      expect(controller.getStats(), legacyStats());
+      const statsCalls = 200;
+      int measureStats(Map<String, dynamic> Function() action) {
+        final watch = Stopwatch()..start();
+        var rows = 0;
+        for (var i = 0; i < statsCalls; i++) {
+          rows += action()['total'] as int;
+        }
+        watch.stop();
+        expect(rows, statsCalls * count);
+        return watch.elapsedMicroseconds;
+      }
+
+      measureStats(legacyStats);
+      measureStats(controller.getStats);
+      final oldStats = <int>[], newStats = <int>[];
+      for (var i = 0; i < repetitions; i++) {
+        if (i.isEven) {
+          oldStats.add(measureStats(legacyStats));
+          newStats.add(measureStats(controller.getStats));
+        } else {
+          newStats.add(measureStats(controller.getStats));
+          oldStats.add(measureStats(legacyStats));
+        }
+      }
       // No wall-clock threshold in CI: actual timings depend on host/JIT/disk.
       stdout.writeln('LIBRARY_BENCHMARK ${jsonEncode({
             'scope': 'host Flutter test, synthetic encrypted Hive, not Android',
@@ -140,6 +198,9 @@ void main() {
             'current_filter': stats(newFilter),
             'legacy_write': stats(oldWrite),
             'current_write': stats(newWrite),
+            'stats_calls': statsCalls,
+            'legacy_stats': stats(oldStats),
+            'cached_stats': stats(newStats),
           })}');
     } finally {
       await controller.flushTestResults();

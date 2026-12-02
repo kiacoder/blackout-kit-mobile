@@ -70,6 +70,23 @@ try {
         $result
         if (($result -join "`n") -notmatch 'MIHOMO_SENTINEL_PASS') { throw "Sentinel failed: $mode" }
     }
+    # Retain only numeric exit reason metadata for this exact private probe
+    # package; do not dump unrelated logcat entries or raw exit descriptions.
+    function Write-ProbeExitEvidence {
+        try {
+            $lines = & $adb -s $Serial shell dumpsys activity exit-info $probe 2>$null
+            if ($LASTEXITCODE -ne 0) { Write-Output 'MIHOMO_PROBE_EXIT_INFO_UNAVAILABLE'; return }
+            $count = 0
+            foreach ($line in $lines) {
+                if ($line -match '\breason=(\d+)\s*\(([A-Z_ -]{1,48})\)') {
+                    Write-Output "MIHOMO_PROBE_EXIT_HISTORY reason=$($Matches[1]) label=$($Matches[2])"
+                    $count++
+                    if ($count -ge 3) { break }
+                }
+            }
+            if ($count -eq 0) { Write-Output 'MIHOMO_PROBE_EXIT_INFO_UNAVAILABLE' }
+        } catch { Write-Output 'MIHOMO_PROBE_EXIT_INFO_UNAVAILABLE' }
+    }
     function Invoke-PerformanceProbe([string]$mode) {
         $perfJob = Start-Job -ScriptBlock { param($exe,$serial,$runner,$mode)
             & $exe -s $serial shell am instrument -w -e mode $mode $runner
@@ -80,6 +97,7 @@ try {
             $output
             if (($output -join "`n") -notmatch 'MIHOMO_PERF_PASS' -or
                 @($output | Where-Object { $_ -match '^MIHOMO_PERF_SAMPLE ' }).Count -ne 3) {
+                Write-ProbeExitEvidence
                 throw 'Performance probe incomplete'
             }
         } finally {
@@ -105,7 +123,11 @@ try {
     $mode = if ($DirectTun) { 'mihomo-direct-probe' } else { 'mihomo-probe' }
     $result = & $adb -s $Serial shell am instrument -w -e mode $mode "$probe.test/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
     $result
-    if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') { & docker logs $name; throw 'Probe failed' }
+    if (($result -join "`n") -notmatch 'MIHOMO_ANDROID_PROBE_PASS') {
+        Write-ProbeExitEvidence
+        & docker logs $name
+        throw 'Probe failed'
+    }
     if ($Performance) {
         Invoke-PerformanceProbe 'mihomo-perf-tunnel'
         # Sample the established but otherwise idle connection after the workload.

@@ -37,7 +37,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _settingsController = Get.find<SettingsController>();
 
     // Do NOT fetch and probe the whole library on every launch.
-    _initializeApp();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _initializeApp();
+    });
   }
 
   /// First-run setup only.
@@ -50,8 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// empty; probing is something the user asks for (Scan) or that happens
   /// when they connect.
   Future<void> _initializeApp() async {
-    if (_configController.allConfigs.isNotEmpty) return;
-    await _configController.fetchFromAllSources();
+    await _configController.refreshEmptyLibraryOnce();
   }
 
   Future<void> _handleConnectSpecific(Config config) async {

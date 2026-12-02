@@ -52,6 +52,20 @@ class MihomoPerformanceReportTests(unittest.TestCase):
         self.assertEqual(result["connected_pss_kib"]["median"], 110)
         self.assertEqual(result["connected_cpu_percent"]["median"], 1.5)
 
+    def test_pipelined_evidence_is_separate_from_sequential(self):
+        lines, resources = fixture()
+        pipe = [line.replace("MIHOMO_PERF_", "MIHOMO_PIPE_") for line in lines]
+        report = summarize_run(chr(10).join(pipe), resources, HASH, "pipelined")
+        self.assertEqual(report["window_bytes"], 131072)
+        self.assertEqual(report["workload"], "pipelined")
+        for invalid, workload in (
+            (pipe, "sequential"), (lines, "pipelined"),
+            ([lines[0]] + pipe[1:], "pipelined"),
+            (pipe + ["MIHOMO_PERF_PASS"], "pipelined"),
+        ):
+            with self.assertRaises(ValueError):
+                summarize_run(chr(10).join(invalid), resources, HASH, workload)
+
     def test_explicit_cpu_window_metadata(self):
         lines, resources = fixture()
         resources.update(cpu_method="top-window", cpu_window_seconds=2)

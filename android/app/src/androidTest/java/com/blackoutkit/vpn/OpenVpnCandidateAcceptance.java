@@ -49,10 +49,13 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 finish(Activity.RESULT_OK, result);
                 return;
             }
-            if ("mihomo-perf-direct".equals(mode) || "mihomo-perf-tunnel".equals(mode)) {
+            if ("mihomo-perf-direct".equals(mode) || "mihomo-perf-tunnel".equals(mode)
+                    || "mihomo-pipe-direct".equals(mode) || "mihomo-pipe-tunnel".equals(mode)) {
                 phase = "mihomo-performance";
+                boolean pipelined = mode.startsWith("mihomo-pipe-");
                 result.putString("stream", "\n" + MihomoEmulatorAcceptance.performanceProbe(
-                        getTargetContext(), "mihomo-perf-tunnel".equals(mode)) + "MIHOMO_PERF_PASS\n");
+                        getTargetContext(), mode.endsWith("-tunnel"), pipelined)
+                        + (pipelined ? "MIHOMO_PIPE_PASS\n" : "MIHOMO_PERF_PASS\n"));
                 finish(Activity.RESULT_OK, result);
                 return;
             }

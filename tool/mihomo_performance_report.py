@@ -9,13 +9,18 @@ import statistics
 from pathlib import Path
 
 SAMPLE = re.compile(
-    r"MIHOMO_PERF_SAMPLE mode=(direct|tunnel) bytes=1048576 "
+    r"MIHOMO_(PERF|PIPE)_SAMPLE mode=(direct|tunnel) bytes=1048576 "
     r"connect_ns=([1-9][0-9]{0,14}) echo_ns=([1-9][0-9]{0,14})"
 )
 PROTOCOLS = ("TCP", "UDP", "DNS", "AAAA", "TCP6", "UDP6", "DNS6", "AAAA6")
 
 
-def summarize_run(log, resources, expected_hash):
+def summarize_run(log, resources, expected_hash, workload="sequential"):
+    if workload not in ("sequential", "pipelined"):
+        raise ValueError("Unsupported workload")
+    sample_kind = "PIPE" if workload == "pipelined" else "PERF"
+    pass_marker = f"MIHOMO_{sample_kind}_PASS"
+    other_marker = "MIHOMO_PERF_PASS" if workload == "pipelined" else "MIHOMO_PIPE_PASS"
     lines = [line.strip() for line in log.splitlines()]
     required = ("MIHOMO_ANDROID_PROBE_PASS", "MIHOMO_ANDROID_SERVICE_PASS",
                 "MIHOMO_CONNECTED_PSS_PASS", "MIHOMO_ANDROID_ACCEPTANCE_PASS")
@@ -34,7 +39,7 @@ def summarize_run(log, resources, expected_hash):
            or line.startswith(("MIHOMO_ANDROID_SERVICE_FAIL", "OPENVPN_CANDIDATE_FAIL"))
            for line in lines):
         raise ValueError("Failed instrumentation or cleanup")
-    if (lines.count("MIHOMO_PERF_PASS") != 2 or lines.count("BULK_FIXTURE_PASS") != 6
+    if (lines.count(pass_marker) != 2 or other_marker in lines or lines.count("BULK_FIXTURE_PASS") != 6
             or "BULK_FIXTURE_MISMATCH" in lines):
         raise ValueError("Matched workload markers invalid")
     if any(lines.count(f"{protocol}_FIXTURE_PASS") < 2 for protocol in PROTOCOLS):
@@ -42,27 +47,29 @@ def summarize_run(log, resources, expected_hash):
     samples = {"direct": [], "tunnel": []}
     modes = []
     for line in lines:
-        if not line.startswith("MIHOMO_PERF_SAMPLE"):
+        if not line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE")):
             continue
         match = SAMPLE.fullmatch(line)
         if not match:
             raise ValueError("Malformed workload sample")
-        mode, connect, echo = match.groups()
+        kind, mode, connect, echo = match.groups()
+        if kind != sample_kind:
+            raise ValueError("Mixed workload sample")
         modes.append(mode)
         samples[mode].append({"connect_ns": int(connect), "echo_ns": int(echo)})
     if modes != ["direct"] * 3 + ["tunnel"] * 3:
         raise ValueError("Matched sample inventory invalid")
     expected_blocks = [
-        ["MIHOMO_PERF_PASS"],
+        [pass_marker],
         ["MIHOMO_ANDROID_PROBE_PASS"],
-        ["MIHOMO_PERF_PASS"],
+        [pass_marker],
         ["MIHOMO_ANDROID_SERVICE_PASS"],
     ]
     blocks, block = [], []
     for line in lines:
-        if line.startswith("MIHOMO_PERF_SAMPLE"):
-            block.append(SAMPLE.fullmatch(line).group(1))
-        elif line in ("MIHOMO_PERF_PASS", "MIHOMO_ANDROID_PROBE_PASS", "MIHOMO_ANDROID_SERVICE_PASS"):
+        if line.startswith(("MIHOMO_PERF_SAMPLE", "MIHOMO_PIPE_SAMPLE")):
+            block.append(SAMPLE.fullmatch(line).group(2))
+        elif line in (pass_marker, "MIHOMO_ANDROID_PROBE_PASS", "MIHOMO_ANDROID_SERVICE_PASS"):
             block.append(line)
         elif line.startswith("INSTRUMENTATION_CODE:"):
             blocks.append(block)
@@ -114,13 +121,15 @@ def summarize_run(log, resources, expected_hash):
     return {
         "scope": "accepted synthetic x86-64 emulator fixture; not a physical-device benchmark",
         "engine_apk_sha256": expected_hash,
+        "workload": workload,
+        "window_bytes": 131072 if workload == "pipelined" else 16384,
         "workload_bytes_per_direction": 1048576,
         "measurements": measurements,
         "connected_pss_kib": {"samples": pss, "median": statistics.median(pss)},
         "connected_cpu_percent": {"samples": len(cpu),
                                   "median": statistics.median(cpu) if len(cpu) == 3 else None,
                                   "method": cpu_method, "window_seconds": cpu_window},
-        "limitations": "Sequential request/echo payload goodput, not link capacity. "
+        "limitations": "Bounded request/echo payload goodput, not link capacity. "
                        "Direct setup includes SOCKS negotiation. CPU uses the recorded measurement method; "
                        "battery consumption is not measured. Inputs must belong to the same owned run; "
                        "outer emulator exit and cleanup must be verified separately.",
@@ -138,12 +147,13 @@ def main():
     parser.add_argument("--log", required=True, type=Path)
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--engine-apk-sha256", required=True)
+    parser.add_argument("--workload", choices=("sequential", "pipelined"), default="sequential")
     args = parser.parse_args()
     # Windows PowerShell Tee-Object commonly emits UTF-16LE with BOM.
     log_bytes = args.log.read_bytes()
     resource_bytes = args.resources.read_bytes()
     report = summarize_run(decode_log(log_bytes), json.loads(resource_bytes),
-                           args.engine_apk_sha256.lower())
+                           args.engine_apk_sha256.lower(), args.workload)
     report["input_sha256"] = {"log": hashlib.sha256(log_bytes).hexdigest(),
                               "resources": hashlib.sha256(resource_bytes).hexdigest()}
     print(json.dumps(report, indent=2, allow_nan=False))

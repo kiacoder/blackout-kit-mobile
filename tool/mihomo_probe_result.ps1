@@ -8,10 +8,12 @@ function Assert-MihomoProbeResult([string[]]$Lines, [string]$PassMarker) {
     }
 }
 
-function Assert-MihomoPerformanceSamples([string[]]$Lines, [ValidateSet('direct','tunnel')][string]$Mode) {
-    $pattern = "^MIHOMO_PERF_SAMPLE mode=$Mode bytes=1048576 connect_ns=[1-9][0-9]* echo_ns=[1-9][0-9]*$"
+function Assert-MihomoPerformanceSamples([string[]]$Lines, [ValidateSet('direct','tunnel')][string]$Mode,
+        [switch]$Pipelined) {
+    $marker = if ($Pipelined) { 'MIHOMO_PIPE_SAMPLE' } else { 'MIHOMO_PERF_SAMPLE' }
+    $pattern = "^$marker mode=$Mode bytes=1048576 connect_ns=[1-9][0-9]* echo_ns=[1-9][0-9]*$"
     if (@($Lines | Where-Object { $_ -cmatch $pattern }).Count -ne 3 -or
-        @($Lines | Where-Object { $_ -match '^MIHOMO_PERF_SAMPLE ' }).Count -ne 3) {
+        @($Lines | Where-Object { $_ -match '^MIHOMO_(PERF|PIPE)_SAMPLE ' }).Count -ne 3) {
         throw 'Performance sample inventory invalid'
     }
 }

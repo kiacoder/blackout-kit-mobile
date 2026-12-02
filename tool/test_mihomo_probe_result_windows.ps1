@@ -99,4 +99,16 @@ foreach ($invocation in $invocations) {
     if ($invocation.Value -notmatch 'am instrument -w -r -e mode') { throw 'Raw instrumentation mode missing' }
 }
 $count++
+$pipeSamples = @($samples -replace 'MIHOMO_PERF_SAMPLE','MIHOMO_PIPE_SAMPLE')
+Assert-MihomoPerformanceSamples $pipeSamples 'direct' -Pipelined
+$count++
+Expect-Refusal { Assert-MihomoPerformanceSamples $pipeSamples 'direct' }
+Expect-Refusal { Assert-MihomoPerformanceSamples $samples 'direct' -Pipelined }
+Expect-Refusal { Assert-MihomoPerformanceSamples ($pipeSamples + $samples[0]) 'direct' -Pipelined }
+# These invalid arguments must fail before any ADB invocation.
+$runnerPath = Join-Path $PSScriptRoot 'test_mihomo_android_emulator_windows.ps1'
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -InstallTimeoutSeconds 241 }
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -InstallTimeoutSeconds 59 }
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -AlreadyInstalled -InstallTimeoutSeconds 180 }
+Expect-Refusal { & $runnerPath -Serial emulator-0 -DisposableEmulator -Pipelined }
 Write-Output "MIHOMO_PROBE_RESULT_TESTS_PASS $count"

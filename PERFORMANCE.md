@@ -65,3 +65,8 @@ Milestone 2: the installed-engine checker discards stdout/stderr directly rather
 capturing an unbounded string or leaving a blocked common-pool reader. Host tests verify
 silent and noisy process deadlines. YAML conversion caps input at 1 MiB, depth at 32
 and expanded nodes at 20,000. These bounds are not Android performance measurements.
+
+
+### Windowed echo follow-up (2026-12-02)
+
+Added an opt-in 128 KiB pipeline (eight 16 KiB chunks before reading echoes) with the same 1 MiB synthetic payload and unchanged local fixture. Sequential 16 KiB workload remains the default; reports label window and reject mixed evidence. Host fixture tests and private Android probe build passed. Same-guest control attempt timed out installing the engine before any traffic; a retry was blocked by the host-memory admission gate. No Android pipeline result or engine speedup is claimed. Installation timeout remains bounded (120 s default, 60-240 s opt-in), and VPN consent is reset only if its setup was attempted.

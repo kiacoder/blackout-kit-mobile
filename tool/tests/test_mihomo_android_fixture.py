@@ -129,6 +129,22 @@ class FixtureTransportTests(unittest.TestCase):
                 self.assertEqual(exact(sock, len(chunk)), chunk)
             self.assertEqual(sock.recv(1), b"")
 
+    def test_bulk_echo_supports_eight_chunk_pipeline(self):
+        endpoint = self.start_server(TCP, Client)
+        chunk = bytes(range(256)) * 64
+        with socket.create_connection(endpoint, timeout=2) as sock:
+            sock.sendall(bytes((5, 1, 0)))
+            self.assertEqual(exact(sock, 2), bytes((5, 0)))
+            sock.sendall(bytes((5, 1, 0, 1)) + socket.inet_aton(ECHO)
+                         + struct.pack("!H", 41006))
+            self.assertEqual(exact(sock, 10)[:4], bytes((5, 0, 0, 1)))
+            for _ in range(8):
+                for _ in range(8):
+                    sock.sendall(chunk)
+                for _ in range(8):
+                    self.assertEqual(exact(sock, len(chunk)), chunk)
+            self.assertEqual(sock.recv(1), b"")
+
     def test_bulk_echo_refuses_wrong_synthetic_data(self):
         endpoint = self.start_server(TCP, Client)
         with socket.create_connection(endpoint, timeout=2) as sock:

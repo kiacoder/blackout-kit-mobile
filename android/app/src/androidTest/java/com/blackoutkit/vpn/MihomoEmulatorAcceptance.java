@@ -317,7 +317,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
 
     // Fixed 1 MiB synthetic echo, three matched repeats. The direct baseline
     // uses the same local SOCKS fixture, not an external server.
-    static String performanceProbe(Context context, boolean tunneled) throws Exception {
+    static String performanceProbe(Context context, boolean tunneled, boolean pipelined) throws Exception {
         ConnectivityManager cm = context.getSystemService(ConnectivityManager.class);
         long networkDeadline = SystemClock.elapsedRealtime() + 8000;
         boolean matched = false;
@@ -354,14 +354,21 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                     requirePerformance(response[0] == 5 && response[1] == 0 && response[3] == 1, "socks-connect");
                 }
                 long ready = SystemClock.elapsedRealtimeNanos();
-                for (int i = 0; i < 64; i++) {
+                // Keep the accepted stop-and-wait workload unchanged. The
+                // distinct 128 KiB window reduces application round trips
+                // while preserving the same bytes and local fixture.
+                int window = pipelined ? 8 : 1;
+                for (int i = 0; i < 64; i += window) {
                     requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < 15000000000L, "echo-deadline");
-                    output.write(chunk);
-                    input.readFully(echoed);
-                    requirePerformance(Arrays.equals(chunk, echoed), "echo-integrity");
+                    for (int j = 0; j < window; j++) output.write(chunk);
+                    for (int j = 0; j < window; j++) {
+                        input.readFully(echoed);
+                        requirePerformance(Arrays.equals(chunk, echoed), "echo-integrity");
+                    }
+                    requirePerformance(SystemClock.elapsedRealtimeNanos() - ready < 15000000000L, "echo-deadline");
                 }
                 long end = SystemClock.elapsedRealtimeNanos();
-                report.append("MIHOMO_PERF_SAMPLE mode=")
+                report.append(pipelined ? "MIHOMO_PIPE_SAMPLE mode=" : "MIHOMO_PERF_SAMPLE mode=")
                         .append(tunneled ? "tunnel" : "direct")
                         .append(" bytes=1048576 connect_ns=").append(ready - started)
                         .append(" echo_ns=").append(end - ready).append('\n');

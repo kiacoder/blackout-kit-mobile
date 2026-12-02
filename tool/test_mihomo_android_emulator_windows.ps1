@@ -2,18 +2,22 @@
 [CmdletBinding()]
 param([Parameter(Mandatory=$true)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [switch]$DisposableEmulator, [switch]$DirectTun, [switch]$Hold, [switch]$AlreadyInstalled, [switch]$Handover,
-      [string]$ApkDirectory, [switch]$NonStreamingInstall, [switch]$Performance, [string]$MetricsOutput,
-      [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$EngineApkSha256)
+      [string]$ApkDirectory, [switch]$NonStreamingInstall, [switch]$Performance, [switch]$Pipelined, [string]$MetricsOutput,
+      [ValidatePattern('^[0-9a-fA-F]{64}$')][string]$EngineApkSha256,
+      [ValidateRange(60,240)][int]$InstallTimeoutSeconds = 120)
 $ErrorActionPreference = 'Stop'
 if ($Handover -and (!$DirectTun -or $Hold)) { throw 'Handover requires direct mode without Hold' }
 if ($Hold -and !$DirectTun) { throw 'Hold fixture requires direct TUN' }
 if (!$DisposableEmulator) { throw 'Explicit disposable emulator confirmation required' }
 if ($AlreadyInstalled -and $ApkDirectory) { throw 'Choose installed packages or an explicit APK directory, not both' }
-if ($AlreadyInstalled -and $NonStreamingInstall) { throw 'Install mode requires APK installation' }
+if ($AlreadyInstalled -and ($NonStreamingInstall -or $PSBoundParameters.ContainsKey('InstallTimeoutSeconds'))) {
+    throw 'Install options require APK installation'
+}
 if ($DirectTun -and !$AlreadyInstalled -and !$ApkDirectory) { throw 'Direct mode requires an explicit APK directory or verified installed packages' }
 if ($Performance -and (!$DirectTun -or $Hold -or $Handover -or !$MetricsOutput -or !$EngineApkSha256)) {
     throw 'Performance requires normal direct mode, a new metrics path and the expected engine APK hash'
 }
+if ($Pipelined -and !$Performance) { throw 'Pipelined requires Performance' }
 if (!$Performance -and ($MetricsOutput -or $EngineApkSha256)) { throw 'Metrics options require Performance' }
 if ($Performance -and (Test-Path -LiteralPath $MetricsOutput)) { throw 'Metrics output already exists' }
 $root = Split-Path -Parent $PSScriptRoot
@@ -30,6 +34,7 @@ $name = "blackout-mihomo-lab-$PID"
 $job = $null
 $started = $false
 $restoreWifi = $false
+$consentAttempted = $false
 $pendingMetrics = $null
 try {
     if (!$AlreadyInstalled) {
@@ -60,7 +65,9 @@ try {
                 if ($LASTEXITCODE -ne 0) { throw 'APK installation transport failed' }
             } -ArgumentList $adb,$Serial,$file,([bool]$NonStreamingInstall)
             try {
-                if (!(Wait-Job $installJob -Timeout 120)) { throw 'APK installation deadline exceeded' }
+                if (!(Wait-Job $installJob -Timeout $InstallTimeoutSeconds)) {
+                    throw "APK installation deadline exceeded: $([IO.Path]::GetFileName($file)) ($InstallTimeoutSeconds seconds)"
+                }
                 $result = @(Receive-Job $installJob)
                 $result
                 if ($installJob.State -ne 'Completed') { throw 'APK installation job failed' }
@@ -71,6 +78,9 @@ try {
             }
         }
     }
+    # Even a failed command might have applied the setting; reset after
+    # every attempted consent change, but never before this stage is reached.
+    $consentAttempted = $true
     & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN allow
     if ($LASTEXITCODE -ne 0) { throw 'Consent setup failed' }
     & docker run --rm -d --name $name --cap-drop ALL --security-opt no-new-privileges --sysctl net.ipv4.ip_forward=0 --sysctl net.ipv6.conf.all.forwarding=0 -p 127.0.0.1:11940:11940/tcp -p 127.0.0.1:11940:11940/udp -v "${root}:/repo:ro" blackout-openvpn-server-lab:review python3 /repo/tool/mihomo_android_socks_fixture.py | Out-Null
@@ -135,13 +145,14 @@ try {
             Remove-Job $probeJob -Force
         }
     }
-    function Invoke-PerformanceProbe([string]$mode) {
-        $output = @(Invoke-BoundedProbe $mode 65 'MIHOMO_PERF_PASS')
+    function Invoke-PerformanceProbe([ValidateSet('direct','tunnel')][string]$mode) {
+        $prefix = if ($Pipelined) { 'mihomo-pipe' } else { 'mihomo-perf' }
+        $pass = if ($Pipelined) { 'MIHOMO_PIPE_PASS' } else { 'MIHOMO_PERF_PASS' }
+        $output = @(Invoke-BoundedProbe "$prefix-$mode" 65 $pass)
         $output
-        $expectedMode = if ($mode -eq 'mihomo-perf-direct') { 'direct' } else { 'tunnel' }
-        Assert-MihomoPerformanceSamples $output $expectedMode
+        Assert-MihomoPerformanceSamples $output $mode -Pipelined:$Pipelined
     }
-    if ($Performance) { Invoke-PerformanceProbe 'mihomo-perf-direct' }
+    if ($Performance) { Invoke-PerformanceProbe 'direct' }
     if ($Hold) { Assert-Sentinel 'mihomo-sentinel-open' }
     $runner = "$engine.test/com.blackoutkit.vpn.MihomoEmulatorAcceptance"
     $serviceMode = if ($Hold) { 'hold' } elseif ($Handover) { 'handover' } elseif ($Performance) { 'performance' } else { 'normal' }
@@ -165,7 +176,7 @@ try {
         throw
     }
     if ($Performance) {
-        Invoke-PerformanceProbe 'mihomo-perf-tunnel'
+        Invoke-PerformanceProbe 'tunnel'
         # Sample the established but otherwise idle connection after the workload.
         $metrics = & python (Join-Path $root 'tool\device_metrics.py') --adb $adb --serial $Serial --package $engine --disposable-emulator --uid-processes --expected-apk-sha256 $EngineApkSha256 --scenario connected --samples 3 --interval 5 --cpu-method top-window
         if ($LASTEXITCODE -ne 0) { throw 'UID metrics collection failed' }
@@ -263,10 +274,12 @@ try {
             if ($LASTEXITCODE -ne 0) { throw 'App stop failed' }
         })) { $cleanupFailed = $true }
     }
-    if (!(Invoke-MihomoCleanupStep 'VPN consent reset' {
-        & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
-        if ($LASTEXITCODE -ne 0) { throw 'Consent reset failed' }
-    })) { $cleanupFailed = $true }
+    if ($consentAttempted) {
+        if (!(Invoke-MihomoCleanupStep 'VPN consent reset' {
+            & $adb -s $Serial shell cmd appops set $engine ACTIVATE_VPN default
+            if ($LASTEXITCODE -ne 0) { throw 'Consent reset failed' }
+        })) { $cleanupFailed = $true }
+    }
     if ($job) {
         if (!(Invoke-MihomoCleanupStep 'service job disposal' {
             Stop-Job $job -ErrorAction SilentlyContinue

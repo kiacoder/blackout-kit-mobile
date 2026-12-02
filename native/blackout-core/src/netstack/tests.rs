@@ -476,3 +476,237 @@ async fn session_shutdown_joins_stalled_upstream_tasks() {
     assert!(core.pumps.is_empty());
     assert_eq!(dropped_rx.try_recv(), Ok(()));
 }
+
+#[tokio::test]
+async fn stalled_consumer_keeps_pending_queue_bounded() {
+    use super::{FlowKey, UpstreamMsg, PENDING_CHUNK_LIMIT, UPSTREAM_CHANNEL_CAPACITY};
+    let (egress, _receiver) = tokio::sync::mpsc::channel(16);
+    let mut core = NetstackCore::new(TcpOutbound::Direct, egress);
+    let key = FlowKey {
+        src: IpAddr::V4(CLIENT_ADDR),
+        src_port: 40123,
+        dst: IpAddr::V4(Ipv4Addr::LOCALHOST),
+        dst_port: 12345,
+    };
+    core.create_tcp_listener(&key);
+    let (tx, rx) = tokio::sync::mpsc::channel(UPSTREAM_CHANNEL_CAPACITY);
+    let flow = core.tcp_flows.get_mut(&key).unwrap();
+    flow.connecting = true;
+    flow.up_rx = Some(rx);
+    for _ in 0..UPSTREAM_CHANNEL_CAPACITY {
+        tx.try_send(UpstreamMsg::Data(vec![1; 16384])).unwrap();
+    }
+    for _ in 0..100 {
+        core.pump_tcp();
+        assert_eq!(
+            core.tcp_flows[&key].pending_to_socket.len(),
+            PENDING_CHUNK_LIMIT
+        );
+        while tx.try_send(UpstreamMsg::Data(vec![2; 16384])).is_ok() {}
+        assert_eq!(tx.capacity(), 0);
+    }
+    core.shutdown().await;
+    assert!(tx.is_closed());
+}
+
+#[tokio::test]
+async fn ingress_queue_and_flow_table_are_bounded() {
+    use super::{INGRESS_PACKET_LIMIT, TCP_MAX_FLOWS, TUN_MTU};
+    let (egress, _receiver) = tokio::sync::mpsc::channel(16);
+    let mut core = NetstackCore::new(TcpOutbound::Direct, egress);
+    let mut packet = vec![0u8; 40];
+    packet[0] = 0x45;
+    packet[2..4].copy_from_slice(&40u16.to_be_bytes());
+    packet[9] = 6;
+    packet[12..16].copy_from_slice(&CLIENT_ADDR.octets());
+    packet[16..20].copy_from_slice(&Ipv4Addr::LOCALHOST.octets());
+    packet[22..24].copy_from_slice(&443u16.to_be_bytes());
+    packet[32] = 0x50;
+    packet[33] = 2;
+    core.ingest(vec![0; TUN_MTU + 1]).await;
+    core.ingest(vec![0; 20]).await;
+    assert!(core.device.ingress.is_empty());
+    for i in 0..(INGRESS_PACKET_LIMIT * 3) {
+        packet[20..22].copy_from_slice(&(10000 + i as u16).to_be_bytes());
+        core.ingest(packet.clone()).await;
+    }
+    assert_eq!(core.device.ingress.len(), INGRESS_PACKET_LIMIT);
+    assert_eq!(core.tcp_flow_count(), TCP_MAX_FLOWS);
+    core.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_udp_flows_expire_and_receive_work_is_bounded() {
+    use super::{FlowKey, UdpFlow, UDP_IDLE_TIMEOUT_MS, UDP_RECEIVE_BUDGET};
+    let (egress, mut receiver) = tokio::sync::mpsc::channel(128);
+    let mut core = NetstackCore::new(TcpOutbound::Direct, egress);
+    let peer = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let relay_addr = relay.local_addr().unwrap();
+    let key = FlowKey {
+        src: IpAddr::V4(CLIENT_ADDR),
+        src_port: 40123,
+        dst: peer.local_addr().unwrap().ip(),
+        dst_port: peer.local_addr().unwrap().port(),
+    };
+    core.udp_flows.insert(
+        key,
+        UdpFlow {
+            socket: relay,
+            last_active_ms: -UDP_IDLE_TIMEOUT_MS - 1,
+        },
+    );
+    core.pump_udp().await;
+    assert_eq!(
+        core.udp_flows[&key].last_active_ms,
+        -UDP_IDLE_TIMEOUT_MS - 1
+    );
+    core.cleanup(0);
+    assert!(core.udp_flows.is_empty());
+    // Recreate a flow and queue more than one poll budget on loopback.
+    let relay = tokio::net::UdpSocket::bind(relay_addr).await.unwrap();
+    for _ in 0..(UDP_RECEIVE_BUDGET + 5) {
+        peer.send_to(b"fixture", relay_addr).await.unwrap();
+    }
+    tokio::time::timeout(std::time::Duration::from_secs(1), relay.readable())
+        .await
+        .unwrap()
+        .unwrap();
+    core.udp_flows.insert(
+        key,
+        UdpFlow {
+            socket: relay,
+            last_active_ms: -1,
+        },
+    );
+    core.pump_udp().await;
+    let first = std::iter::from_fn(|| receiver.try_recv().ok()).count();
+    assert!(first > 0 && first <= UDP_RECEIVE_BUDGET);
+    assert!(core.udp_flows[&key].last_active_ms >= 0);
+    core.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_transfer_survives_backpressure_and_half_close() {
+    use super::PENDING_CHUNK_LIMIT;
+    const SIZE: usize = 256 * 1024;
+    let payload: Vec<u8> = (0..SIZE).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut received = Vec::new();
+        (&mut stream)
+            .take((SIZE + 1) as u64)
+            .read_to_end(&mut received)
+            .await
+            .unwrap();
+        assert_eq!(received, expected);
+        stream.write_all(&received).await.unwrap();
+        stream.shutdown().await.unwrap();
+    });
+    let (egress, receiver) = tokio::sync::mpsc::channel(4096);
+    let mut harness = Harness::new(NetstackCore::new(TcpOutbound::Direct, egress), receiver);
+    let handle = harness.client_sockets.add(app_client_socket());
+    let remote = (
+        IpAddress::Ipv4(Ipv4Address::from_octets([127, 0, 0, 1])),
+        port,
+    );
+    let local = (
+        IpAddress::Ipv4(Ipv4Address::from_octets(CLIENT_ADDR.octets())),
+        40200u16,
+    );
+    harness
+        .client_sockets
+        .get_mut::<TcpSocket>(handle)
+        .connect(harness.client_iface.context(), remote, local)
+        .unwrap();
+    harness
+        .drive_until(
+            |h| h.client_sockets.get::<TcpSocket>(handle).state() == TcpState::Established,
+            400,
+            "large-transfer handshake",
+        )
+        .await;
+    let mut sent = 0;
+    let mut closed_at = None;
+    let mut received = Vec::new();
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        for round in 0..3000 {
+            let socket = harness.client_sockets.get_mut::<TcpSocket>(handle);
+            if sent < SIZE && socket.can_send() {
+                sent += socket.send_slice(&payload[sent..]).unwrap();
+            }
+            if sent == SIZE && closed_at.is_none() {
+                socket.close();
+                closed_at = Some(round);
+            }
+            // Deliberately leave the receive buffer full across many polls.
+            if closed_at.is_some_and(|at| round > at + 100) {
+                received.extend(drain_client_socket(&mut harness, handle));
+            }
+            harness.drive().await;
+            harness.app_ingress.clear();
+            for flow in harness.core.tcp_flows.values() {
+                assert!(flow.pending_to_socket.len() <= PENDING_CHUNK_LIMIT);
+                assert!(flow.pending_to_upstream.len() <= PENDING_CHUNK_LIMIT);
+            }
+            if received.len() >= SIZE && harness.core.tcp_flow_count() == 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+        assert_eq!(sent, SIZE);
+        assert!(
+            received == payload,
+            "large transfer lost or changed bytes: {}",
+            received.len()
+        );
+        assert_eq!(harness.core.tcp_flow_count(), 0);
+        harness.core.shutdown().await;
+    })
+    .await
+    .expect("large transfer exceeded deadline");
+    tokio::time::timeout(std::time::Duration::from_secs(1), server)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn endurance_repeated_session_shutdown_reclaims_all_pumps() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    struct Counter(Arc<AtomicUsize>);
+    impl Drop for Counter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    const CYCLES: usize = 128;
+    const PUMPS: usize = 8;
+    let dropped = Arc::new(AtomicUsize::new(0));
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        for cycle in 0..CYCLES {
+            let (egress, _receiver) = tokio::sync::mpsc::channel(16);
+            let mut core = NetstackCore::new(TcpOutbound::Direct, egress);
+            for _ in 0..PUMPS {
+                let counter = Counter(dropped.clone());
+                let (ready_tx, ready_rx) = tokio::sync::oneshot::channel();
+                core.pumps.spawn(async move {
+                    let _owned = counter;
+                    let _ = ready_tx.send(());
+                    std::future::pending::<()>().await;
+                });
+                ready_rx.await.unwrap();
+            }
+            core.shutdown().await;
+            assert!(core.pumps.is_empty());
+            assert_eq!(dropped.load(Ordering::SeqCst), (cycle + 1) * PUMPS);
+        }
+    })
+    .await
+    .expect("endurance shutdown matrix exceeded deadline");
+}

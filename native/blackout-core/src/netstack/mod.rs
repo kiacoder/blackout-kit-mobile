@@ -41,7 +41,10 @@ const TUN_MTU: usize = 1400;
 const TCP_MAX_FLOWS: usize = 256;
 const UDP_MAX_FLOWS: usize = 256;
 const TCP_SOCKET_BUFFER_BYTES: usize = 32 * 1024;
-const UPSTREAM_CHANNEL_CAPACITY: usize = 64;
+const UPSTREAM_CHANNEL_CAPACITY: usize = 16;
+const PENDING_CHUNK_LIMIT: usize = 4;
+const INGRESS_PACKET_LIMIT: usize = 256;
+const UDP_RECEIVE_BUDGET: usize = 16;
 const EGRESS_CHANNEL_CAPACITY: usize = 4096;
 /// Netstack servicing cadence. Fast enough for interactive traffic;
 /// smoltcp timers (retransmits, delayed ACKs) tick between polls.
@@ -281,6 +284,9 @@ impl NetstackCore {
     /// relayed directly (they never enter smoltcp); TCP packets may create
     /// a masquerade listener before smoltcp consumes the SYN.
     pub async fn ingest(&mut self, packet: Vec<u8>) {
+        if packet.len() > TUN_MTU || self.device.ingress.len() >= INGRESS_PACKET_LIMIT {
+            return;
+        }
         if let Some(header) = packet::PacketHeader::parse(&packet) {
             if !header.src_ip.is_ipv4() {
                 // IPv6 not relayed yet — dropped (counted by the driver).
@@ -311,6 +317,8 @@ impl NetstackCore {
                 }
                 _ => return,
             }
+        } else {
+            return;
         }
         self.device.ingress.push_back(packet);
     }
@@ -405,7 +413,20 @@ impl NetstackCore {
 
             // c) Drain upstream messages into the pending queue.
             if let Some(up_rx) = flow.up_rx.as_mut() {
-                while let Ok(msg) = up_rx.try_recv() {
+                // Leave excess data in the bounded channel to propagate
+                // backpressure to the upstream stream.
+                while flow.pending_to_socket.len() < PENDING_CHUNK_LIMIT {
+                    let msg = match up_rx.try_recv() {
+                        Ok(msg) => msg,
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => {
+                            if !flow.upstream_eof_seen {
+                                socket.abort();
+                                flow.dead = true;
+                            }
+                            break;
+                        }
+                    };
                     match msg {
                         UpstreamMsg::Data(chunk) => {
                             flow.pending_to_socket.push_back(chunk);
@@ -445,7 +466,7 @@ impl NetstackCore {
                     }
                 }
             }
-            if flow.upstream_eof_seen && socket.may_send() {
+            if flow.upstream_eof_seen && flow.pending_to_socket.is_empty() && socket.may_send() {
                 // FIN toward the app once our tx buffer has drained (smoltcp
                 // queues the FIN behind buffered data). Gated on may_send so
                 // it fires exactly once per flow.
@@ -464,7 +485,7 @@ impl NetstackCore {
             }
 
             // e) Move app data from the smoltcp rx buffer toward upstream.
-            while socket.can_recv() && flow.pending_to_upstream.len() < 64 {
+            while socket.can_recv() && flow.pending_to_upstream.len() < PENDING_CHUNK_LIMIT {
                 let mut buf = [0u8; 16384];
                 match socket.recv_slice(&mut buf) {
                     Ok(0) => break,
@@ -479,20 +500,23 @@ impl NetstackCore {
                 }
             }
             if let Some(up_tx) = flow.up_tx.as_mut() {
-                while let Some(chunk) = flow.pending_to_upstream.front() {
-                    match up_tx.try_send(UpstreamMsg::Data(chunk.clone())) {
-                        Ok(()) => {
-                            flow.pending_to_upstream.pop_front();
+                while let Some(chunk) = flow.pending_to_upstream.pop_front() {
+                    match up_tx.try_send(UpstreamMsg::Data(chunk)) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(UpstreamMsg::Data(chunk))) => {
+                            flow.pending_to_upstream.push_front(chunk);
+                            break;
                         }
-                        Err(mpsc::error::TrySendError::Full(_)) => break,
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                        Err(_) => {
+                            socket.abort();
+                            flow.dead = true;
                             flow.up_tx = None;
                             break;
                         }
                     }
                 }
             }
-            if flow.peer_eof_seen {
+            if flow.peer_eof_seen && flow.pending_to_upstream.is_empty() && !socket.can_recv() {
                 // Dropping the sender closes the channel → the pump shuts
                 // the upstream write half (FIN toward the server).
                 flow.up_tx = None;
@@ -557,12 +581,13 @@ impl NetstackCore {
                 }
             }
         }
-        let Some(flow) = self.udp_flows.get(&key) else {
+        let Some(flow) = self.udp_flows.get_mut(&key) else {
             return;
         };
         let target = key.target();
-        if let Err(error) = flow.socket.send_to(payload, target).await {
-            tracing::warn!(error_kind = ?error.kind(), "UDP relay send failed");
+        match flow.socket.send_to(payload, target).await {
+            Ok(_) => flow.last_active_ms = now_ms,
+            Err(error) => tracing::warn!(error_kind = ?error.kind(), "UDP relay send failed"),
         }
     }
 
@@ -578,10 +603,13 @@ impl NetstackCore {
             let Some(flow) = self.udp_flows.get_mut(&key) else {
                 continue;
             };
-            flow.last_active_ms = now_ms;
-            loop {
+            for _ in 0..UDP_RECEIVE_BUDGET {
                 match flow.socket.try_recv_from(&mut buf) {
                     Ok((n, _from)) => {
+                        flow.last_active_ms = now_ms;
+                        if n > TUN_MTU.saturating_sub(28) {
+                            continue;
+                        }
                         // Full-cone style rewrite: the response is rebuilt as
                         // if it came from the ORIGINAL destination so the
                         // app's conntrack accepts it.

@@ -2,7 +2,22 @@
 
 Published [v1.19.4](https://github.com/kiacoder/blackout-kit-mobile/releases/tag/v1.19.4) (2026-11-27, source 43c6d91; app version 1.19.4+2064). No matched physical-device throughput, battery, PSS or CPU benchmark is established for this release. The dated checkpoints below are historical; see [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
 
-> **2026-11-16 continuation update (supersedes older evidence below):** overall ~26%.
+## Development measurements — 2026-12-02
+
+The private v1.20.0 development build has measured host library improvements:
+source filtering (20 changes on 2,000 profiles) 110.289 ms to 9.193 ms;
+1,000 queued individual writes 102.990 ms to 19.155 ms with batching;
+200 repeated unchanged Home statistics reads 1,375.537 ms to 0.044 ms.
+These are matched synthetic host medians, not Android rendering or device throughput.
+The private ARM64 and ARMv7 debug APKs at 77c9c46 passed the clean split size gate
+(139,817,940 and 134,194,751 bytes). Maintainer reported general Redmi 13 success;
+no numerical phone measurements were recorded. The matched Mihomo tunnel benchmark
+remains unaccepted, and measured CPU, PSS, thermal, battery, startup and all-engine
+throughput gates remain open. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
+
+## Historical checkpoint — 2026-11-16
+
+> **2026-11-16 continuation update (historical):** overall ~26%.
 > Latest preservation/security/build review: [review](docs/CONTINUATION_REVIEW.md).
 > Official-release-hash-verified Mihomo Linux core: **11 integration tests passed**.
 > **30 JVM host tests / 33 Python tests passed (29 factory + 4 artifact checks); eleven-file Android API check passed, including VpnPlugin against official Flutter Java declarations.**

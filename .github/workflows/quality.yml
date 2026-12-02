@@ -95,7 +95,7 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: clippy, rustfmt
-      - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: native/blackout-core
       - run: cargo test --locked
         working-directory: native/blackout-core

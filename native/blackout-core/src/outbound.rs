@@ -101,16 +101,16 @@ pub fn build_outbound(config: &OutboundConfig) -> TcpOutbound {
         } => {
             let is_plain = security.eq_ignore_ascii_case("none") && flow.is_none();
             if is_plain {
-                let dialer = Arc::new(VlessRealityDialer::new(
-                    server.clone(),
-                    *server_port,
-                    uuid.clone(),
-                    flow.clone(),
-                    sni.clone().unwrap_or_default(),
-                    public_key.clone().unwrap_or_default(),
-                    short_id.clone().unwrap_or_default(),
-                    spider_x.clone(),
-                ));
+                let dialer = Arc::new(VlessRealityDialer {
+                    server: server.clone(),
+                    port: *server_port,
+                    uuid: uuid.clone(),
+                    flow: flow.clone(),
+                    sni: sni.clone().unwrap_or_default(),
+                    public_key: public_key.clone().unwrap_or_default(),
+                    short_id: short_id.clone().unwrap_or_default(),
+                    spider_x: spider_x.clone(),
+                });
                 tracing::info!("Dispatched VLESS plain-TCP outbound");
                 TcpOutbound::Vless(dialer)
             } else {

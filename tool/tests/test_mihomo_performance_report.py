@@ -1,7 +1,8 @@
+import codecs
 import copy
 import unittest
 
-from tool.mihomo_performance_report import PROTOCOLS, summarize_run
+from tool.mihomo_performance_report import PROTOCOLS, decode_log, summarize_run
 
 HASH = "a" * 64
 
@@ -31,6 +32,19 @@ def fixture():
 
 
 class MihomoPerformanceReportTests(unittest.TestCase):
+    def test_windows_and_modern_log_encodings(self):
+        lines, resources = fixture()
+        log = chr(10).join(lines)
+        for data in (log.encode("utf-8"),
+                     codecs.BOM_UTF8 + log.encode("utf-8"),
+                     codecs.BOM_UTF16_LE + log.encode("utf-16-le"),
+                     codecs.BOM_UTF16_BE + log.encode("utf-16-be")):
+            self.assertEqual(decode_log(data), log)
+            self.assertEqual(summarize_run(decode_log(data), resources, HASH)
+                             ["connected_pss_kib"]["median"], 110)
+        with self.assertRaises(UnicodeError):
+            decode_log(bytes([255]))
+
     def test_exact_accepted_inventory(self):
         lines, resources = fixture()
         result = summarize_run("\n".join(lines), resources, HASH)

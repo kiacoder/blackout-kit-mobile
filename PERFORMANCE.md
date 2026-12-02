@@ -31,9 +31,7 @@ run with byte-identical native libraries passed own-UID and independent-UID
 IPv4/IPv6 payloads, socket protection and teardown. The original socket
 failure remains unexplained. A matched retry on the same diagnostic APK
 failed before tunnel startup: Android reported LOW_MEMORY (exit reason 3)
-for the direct probe under a 4 GB guest. The matched Mihomo tunnel benchmark
-remains unaccepted, and measured CPU, PSS, thermal, battery, startup and all-engine
-throughput gates remain open. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
+for the direct probe under a 4 GB guest. A subsequent 6 GB disposable guest run passed all six matched echo samples, both UID protocol checks, connected PSS inventory and cleanup. Median direct echo 754.258 ms (11.122 Mbps payload goodput), tunneled echo 1,864.673 ms (4.499 Mbps); connected median PSS 110287 KiB across two processes. Only two of three CPU samples were complete, so CPU remains unaccepted. These are synthetic x86-64 emulator results, not physical-device throughput or battery consumption. Repeatability, measured CPU, thermal, battery, startup and all-engine performance gates remain open. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md).
 
 ## Historical checkpoint — 2026-11-16
 

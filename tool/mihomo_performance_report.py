@@ -1,5 +1,6 @@
 """Summarize an accepted synthetic Mihomo run; never promote partial logs."""
 import argparse
+import codecs
 import hashlib
 import json
 import math
@@ -119,6 +120,12 @@ def summarize_run(log, resources, expected_hash):
     }
 
 
+def decode_log(data):
+    """Decode PowerShell 5.1 and modern shell logs without ignoring errors."""
+    encoding = "utf-16" if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    return data.decode(encoding)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--log", required=True, type=Path)
@@ -128,8 +135,7 @@ def main():
     # Windows PowerShell Tee-Object commonly emits UTF-16LE with BOM.
     log_bytes = args.log.read_bytes()
     resource_bytes = args.resources.read_bytes()
-    encoding = "utf-16" if log_bytes.startswith((b"??", b"??")) else "utf-8-sig"
-    report = summarize_run(log_bytes.decode(encoding), json.loads(resource_bytes),
+    report = summarize_run(decode_log(log_bytes), json.loads(resource_bytes),
                            args.engine_apk_sha256.lower())
     report["input_sha256"] = {"log": hashlib.sha256(log_bytes).hexdigest(),
                               "resources": hashlib.sha256(resource_bytes).hexdigest()}

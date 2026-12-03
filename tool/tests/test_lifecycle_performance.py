@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit, instrumentation_failure_summary, exit_reason_history
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -219,3 +219,61 @@ class LifecyclePerformanceTest(unittest.TestCase):
         for bad in (raw + " secret", raw + chr(10) + trace, raw.replace("events=4", "events=5"),
                     raw.replace("capped=false", "capped=true"), chr(10).join([failure, trace])):
             self.assertNotIn("hook_trace", failure_diagnostics(bad, None, 1))
+
+    def test_instrumentation_failure_categories_are_sanitized(self):
+        for raw, code, kind in (
+            ("INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0", 0, "process-crashed"),
+            ("INSTRUMENTATION_ABORTED: private text", "missing", "instrumentation-aborted"),
+            ("INSTRUMENTATION_RESULT: shortMsg=secret.example", "missing", "instrumentation-error"),
+            ("INSTRUMENTATION_CODE: 0\nINSTRUMENTATION_CODE: -1", "multiple", "unclassified"),
+            ("INSTRUMENTATION_CODE: private", "invalid", "unclassified"),
+            ("arbitrary output", "missing", "unclassified"),
+        ):
+            result = instrumentation_failure_summary(raw)
+            self.assertEqual(result, {"code": code, "kind": kind, "pass_markers": 0})
+
+    def test_exit_history_bounded_without_raw_details(self):
+        raw = ("pid=123 reason=3 (LOW_MEMORY) description=private\n"
+               "pid=456 reason=6 (ANR) description=secret\n"
+               "reason=10 (USER REQUESTED)\nreason=2 (SIGNALED)")
+        self.assertEqual(exit_reason_history(raw), [
+            {"reason": 3, "label": "LOW_MEMORY"}, {"reason": 6, "label": "ANR"},
+            {"reason": 10, "label": "USER REQUESTED"},
+        ])
+        self.assertEqual(exit_reason_history("reason=3 (private.address)"), [])
+
+    def test_failed_cold_series_retains_validated_prefix_without_acceptance(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run.json"
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             cycles=3, engine="mihomo", mode="cold", adb="adb",
+                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64, output=output)
+            attempts = 0
+            def fake_command(*argv, **kwargs):
+                nonlocal attempts
+                if "instrument" in argv:
+                    attempts += 1
+                    if attempts == 1:
+                        return chr(10).join(fixture(1))
+                    return "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0"
+                if "exit-info" in argv:
+                    return "reason=3 (LOW_MEMORY) description=private"
+                if argv[:2] == ("docker", "logs"):
+                    return "MIHOMO_FIXTURE_READY"
+                return ""
+            with (patch("tool.lifecycle_performance.read", side_effect=["device", "1", "x86_64", "37", "", "", "", ""]),
+                  patch("tool.lifecycle_performance.verify_installed_apk"),
+                  patch("tool.lifecycle_performance.verify_package_uid", return_value=10042),
+                  patch("tool.lifecycle_performance.parse_uid_processes", return_value={}),
+                  patch("tool.lifecycle_performance.command", side_effect=fake_command),
+                  self.assertRaisesRegex(ValueError, "instrumentation did not pass")):
+                execute(args)
+            report = json.loads(failure_path(output).read_text(encoding="utf-8"))
+            self.assertFalse(output.exists())
+            self.assertEqual(report["verified_completed_cycles"], 1)
+            self.assertEqual(len(report["completed_batch_samples"]), 1)
+            self.assertEqual(len(report["completed_batch_output_sha256"]), 1)
+            self.assertNotIn("summary", report)
+            self.assertEqual(report["diagnostics"]["instrumentation"]["kind"], "process-crashed")
+            self.assertEqual(report["diagnostics"]["exit_reason_history"], [{"reason": 3, "label": "LOW_MEMORY"}])

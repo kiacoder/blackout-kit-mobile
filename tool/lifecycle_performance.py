@@ -92,6 +92,45 @@ HOOK_EVIDENCE = re.compile(
 )
 
 
+def instrumentation_failure_summary(raw):
+    """Fixed categories only; never retain arbitrary instrumentation output."""
+    lines = [line.strip() for line in raw.splitlines()]
+    codes = [line for line in lines if line.startswith("INSTRUMENTATION_CODE:")]
+    code = "missing" if not codes else "multiple" if len(codes) != 1 else "invalid"
+    if len(codes) == 1:
+        match = re.fullmatch(r"INSTRUMENTATION_CODE:\s*(-?[0-9]{1,6})", codes[0])
+        if match:
+            code = int(match[1])
+    if "INSTRUMENTATION_RESULT: shortMsg=Process crashed." in lines:
+        kind = "process-crashed"
+    elif any(line.startswith(("INSTRUMENTATION_FAILED", "INSTRUMENTATION_ABORTED")) for line in lines):
+        kind = "instrumentation-aborted"
+    elif any(line.startswith("INSTRUMENTATION_RESULT: shortMsg=") for line in lines):
+        kind = "instrumentation-error"
+    else:
+        kind = "unclassified"
+    return {"code": code, "kind": kind, "pass_markers": min(101, lines.count("BLACKOUT_LIFECYCLE_PASS"))}
+
+
+def exit_reason_history(raw):
+    """Historical exit reasons only; not necessarily associated with this run."""
+    reasons = []
+    for line in raw.splitlines():
+        match = re.search(r"\breason=([0-9]{1,3})\s*\(([A-Z_ -]{1,48})\)", line)
+        if match:
+            reasons.append({"reason": int(match[1]), "label": match[2]})
+            if len(reasons) == 3:
+                break
+    return reasons
+
+
+def collect_exit_history(adb, serial, package):
+    try:
+        return exit_reason_history(command(adb, "-s", serial, "shell", "dumpsys", "activity", "exit-info", package))
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def failure_diagnostics(raw, fixture, cycles):
     failures = [match for line in raw.splitlines() if (match := FAILURE.fullmatch(line.strip()))]
     detail = None
@@ -108,7 +147,9 @@ def failure_diagnostics(raw, fixture, cycles):
             "running": running == "true", "held": held == "true",
             "vpn_active": active == "true", "network_changed": changed == "true",
         }
-    result = {"failure": detail, "own_uid": own_uid, "fixture_counts": (
+    result = {"failure": detail, "instrumentation": instrumentation_failure_summary(raw),
+              "instrumentation_output_sha256": hashlib.sha256(raw.encode("utf-8")).hexdigest(),
+              "own_uid": own_uid, "fixture_counts": (
         {marker: lines.count(marker) for marker in FIXTURE_COUNTERS} if lines is not None else None
     )}
     if own_uid is not None:
@@ -337,7 +378,13 @@ def execute(args):
                 if profile:
                     invocation += ["-e", "fixture", profile]
                 invocation += [test_package + "/com.blackoutkit.vpn." + RUNNERS[args.engine]]
-                raw = command(*invocation, timeout=min(7200, 80 * cycles + (65 if thread_audit else 30)))
+                try:
+                    raw = command(*invocation, timeout=min(7200, 80 * cycles + (65 if thread_audit else 30)))
+                except RuntimeError:
+                    diagnostic = {"failure": None, "instrumentation": {"kind": "transport-or-deadline"},
+                                  "previous_completed_batches": len(rows),
+                                  "exit_reason_history": collect_exit_history(adb, serial, package)}
+                    raise
                 try:
                     batch = parse_block(raw, args.engine, cycles)
                     if thread_audit:
@@ -349,6 +396,7 @@ def execute(args):
                         fixture = None
                     diagnostic = failure_diagnostics(raw, fixture, cycles)
                     diagnostic["previous_completed_batches"] = len(rows)
+                    diagnostic["exit_reason_history"] = collect_exit_history(adb, serial, package)
                     print("LIFECYCLE_FAILURE_DIAGNOSTICS " + json.dumps(diagnostic), flush=True)
                     raise
                 rows.extend(batch)
@@ -392,6 +440,8 @@ def execute(args):
                     "requested_cycles": args.cycles, "stage": stage,
                     "engine_apk_sha256": engine_hash, "test_apk_sha256": test_hash,
                     "cleanup_ok": cleanup_ok, "verified_completed_cycles": len(rows),
+                    "completed_batch_samples": rows,
+                    "completed_batch_output_sha256": evidence,
                     "diagnostics": diagnostic,
                     "scope": "failed synthetic lifecycle attempt; not acceptance evidence",
                 }

@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.mihomo_direct_provenance import MANIFEST, record, verify_overlay
-from tool.prepare_mihomo_direct_overlay import FILES
+from tool.prepare_mihomo_direct_overlay import FILES, move_readiness_after_config, prepare
 
 
 class DirectProvenanceTests(unittest.TestCase):
@@ -68,3 +68,33 @@ class DirectProvenanceTests(unittest.TestCase):
     def test_verifier_refuses_incomplete_inventory(self):
         with self.assertRaisesRegex(ValueError, "inventory"):
             verify_overlay(self.overlay, {"main.go": "a" * 64})
+
+    def test_candidate_moves_marker_out_of_listener_start(self):
+        main = ('package main\nimport (\n\t"github.com/metacubex/mihomo/log"\n)\n'
+                'func main() {\n\tif err := hub.Parse(configBytes, options...); err != nil {\n'
+                '\t\tlog.Fatalln("Parse config error: %s", err.Error())\n\t}\n}\n')
+        listener = ('package listener\nimport (\n\t"net"\n\t"os"\n)\n'
+                    'func ReCreateTun() {\n\ttunLister = lister\n'
+                    '\tif tunConf.FileDescriptor > 0 {\n'
+                    '        // The parent owns a unique private config path for this session.\n'
+                    '        marker := ".tun-ready"\n    }\n'
+                    '\n\tlog.Infoln("[TUN] Tun adapter listening at: %s", tunLister.Address())\n}\n')
+        corrected, changed_listener = move_readiness_after_config(main, listener)
+        self.assertLess(corrected.index("hub.Parse"), corrected.index("tunnel.Status()"))
+        self.assertLess(corrected.index("tunnel.Status()"), corrected.index("listener.BlackoutPublishInheritedTunReady()"))
+        start, helper = changed_listener.split("func BlackoutPublishInheritedTunReady()", 1)
+        self.assertNotIn(".tun-ready", start)
+        self.assertEqual(changed_listener.count(".tun-ready"), 1)
+        self.assertIn("tunMux.Lock()", helper)
+        self.assertIn("tunLister == nil || !LastTunConf.Enable || LastTunConf.FileDescriptor <= 0", helper)
+        self.assertIn("os.O_EXCL, 0600", helper)
+        for bad_main, bad_listener in ((main.replace("hub.Parse", "hub.Other"), listener),
+                                       (main, listener.replace("The parent owns", "Unexpected"))):
+            with self.assertRaises(ValueError):
+                move_readiness_after_config(bad_main, bad_listener)
+
+    def test_readiness_candidate_is_opt_in_trace_only(self):
+        target = self.root / "uncreated"
+        with self.assertRaisesRegex(ValueError, "requires separate hook-trace"):
+            prepare(self.source, target, ready_after_config=True)
+        self.assertFalse(target.exists())

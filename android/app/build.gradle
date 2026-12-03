@@ -174,6 +174,11 @@ android {
     def directMihomo = project.findProperty("enableMihomoDirectTun") == "true"
     def directArmCandidate = directMihomo && !mihomoEmulator
     def hookTrace = project.findProperty("enableMihomoHookTrace") == "true"
+    def readyAfterConfig = project.findProperty("enableMihomoReadyAfterConfig") == "true"
+    if (readyAfterConfig && !hookTrace) {
+        throw new GradleException("Readiness candidate requires isolated hook-trace lab")
+    }
+
     if (hookTrace && (!directMihomo || !mihomoEmulator ||
             project.findProperty("enableMihomo") != "true" ||
             gradle.startParameter.taskNames.isEmpty())) {
@@ -194,7 +199,8 @@ android {
         throw new GradleException("Mihomo emulator requires isolated x86-64 debug tasks")
     }
     if (project.findProperty("enableMihomo") == "true") {
-        def mihomoDir = rootProject.file(hookTrace ? "../.cache/mihomo-hook-trace-emulator-jni" :
+        def mihomoDir = rootProject.file(hookTrace ? (readyAfterConfig ?
+                "../.cache/mihomo-hook-ready-emulator-jni" : "../.cache/mihomo-hook-trace-emulator-jni") :
                 (directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
                 (directMihomo ? "../.cache/mihomo-direct-emulator-jni" :
                 (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni"))))

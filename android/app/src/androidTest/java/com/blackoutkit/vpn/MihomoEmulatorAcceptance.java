@@ -282,15 +282,25 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             disconnect.setAction(BlackoutVpnService.ACTION_DISCONNECT);
             if (timing != null) timing.beginStop();
             context.startService(disconnect);
-            require(ended.await(15, TimeUnit.SECONDS) && success[0]);
+            phase = "stop-callback-timeout";
+            require(ended.await(15, TimeUnit.SECONDS));
+            phase = "stop-callback-failed";
+            require(success[0]);
+            phase = "stop-running";
             require(!BlackoutVpnService.Companion.isRunning());
+            phase = "stop-held";
             require(!BlackoutVpnService.Companion.isTunnelHeld());
+            phase = "stop-cleanup-pending";
             require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
+                phase = "stop-private-files";
                 String[] sessions = direct.list((dir, name) -> name.matches("session--?[0-9]+\\.json(\\.tun-ready|\\.hook-trace)?"));
                 require(sessions != null && sessions.length == 0);
             }
-            if (timing != null) timing.stopped();
+            if (timing != null) {
+                phase = "stop-resource-inventory";
+                timing.stopped();
+            }
             phase = prior;
         }
     }

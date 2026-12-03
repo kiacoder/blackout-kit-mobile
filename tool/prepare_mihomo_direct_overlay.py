@@ -104,8 +104,60 @@ func blackoutTrace(stage byte) {
     return content
 
 
-def prepare(source: Path, output: Path, hook_trace=False) -> Path:
+def move_readiness_after_config(main, listener):
+    """Candidate: publish once after the complete initial configuration."""
+    anchor = '\tif err := hub.Parse(configBytes, options...); err != nil {\n\t\tlog.Fatalln("Parse config error: %s", err.Error())\n\t}\n'
+    if main.count(anchor) != 1:
+        raise ValueError("Unexpected initial configuration boundary")
+    imports = '\t"github.com/metacubex/mihomo/log"\n'
+    if main.count(imports) != 1:
+        raise ValueError("Unexpected readiness imports")
+    main = main.replace(imports, imports + '\t"github.com/metacubex/mihomo/listener"\n\t"github.com/metacubex/mihomo/tunnel"\n', 1)
+    main = main.replace(anchor, anchor + """    if blackoutProtectName != "" {
+        if tunnel.Status() != tunnel.Running {
+            log.Fatalln("Inherited TUN tunnel is not running")
+        }
+        if err := listener.BlackoutPublishInheritedTunReady(); err != nil {
+            log.Fatalln("Inherited TUN readiness publication failed")
+        }
+    }
+""", 1)
+    start = '\tif tunConf.FileDescriptor > 0 {\n        // The parent owns a unique private config path for this session.'
+    end = '\n\tlog.Infoln("[TUN] Tun adapter listening at: %s", tunLister.Address())'
+    if listener.count(start) != 1 or listener.count(end) != 1:
+        raise ValueError("Unexpected early readiness layout")
+    a = listener.index(start)
+    b = listener.index(end, a)
+    listener = listener[:a] + listener[b:]
+    imports = '\t"net"\n'
+    if listener.count(imports) != 1:
+        raise ValueError("Unexpected listener import layout")
+    listener = listener.replace(imports, imports + '\t"fmt"\n', 1) if '"fmt"' not in listener else listener
+    listener += """
+// Publish only after hub.Parse has applied the complete configuration and
+// the caller has checked tunnel.Running. Do not equate stack creation with
+// readiness to admit ordinary TCP/UDP traffic.
+func BlackoutPublishInheritedTunReady() error {
+    tunMux.Lock()
+    defer tunMux.Unlock()
+    if tunLister == nil || !LastTunConf.Enable || LastTunConf.FileDescriptor <= 0 {
+        return fmt.Errorf("inherited TUN not active")
+    }
+    marker, err := os.OpenFile(C.Path.Config()+".tun-ready", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+    if err != nil { return err }
+    _, writeErr := marker.WriteString("ready\\n")
+    closeErr := marker.Close()
+    if writeErr != nil { return writeErr }
+    return closeErr
+}
+"""
+    return main, listener
+
+
+def prepare(source: Path, output: Path, hook_trace=False, ready_after_config=False) -> Path:
     source, output = source.resolve(), output.resolve()
+    if ready_after_config and not hook_trace:
+        raise ValueError("Readiness candidate requires separate hook-trace lab")
     replacement = {}
     for relative, (pin, anchor, patch) in FILES.items():
         original = source / relative
@@ -168,6 +220,12 @@ func blackoutProtectSocket(network, address string, raw syscall.RawConn) error {
 """, 1)
         target.write_bytes(content.encode())
         replacement[str(original)] = str(target)
+    if ready_after_config:
+        main_file = output / "main.go"
+        listener_file = output / "listener/listener.go"
+        main, listener = move_readiness_after_config(main_file.read_text(), listener_file.read_text())
+        main_file.write_bytes(main.encode())
+        listener_file.write_bytes(listener.encode())
     manifest = output / "overlay.json"
     manifest.write_text(json.dumps({"Replace": replacement}, indent=2), encoding="utf-8")
     return manifest
@@ -178,5 +236,6 @@ if __name__ == "__main__":
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--hook-trace", action="store_true", help="separate emulator diagnostic overlay only")
+    parser.add_argument("--ready-after-config", action="store_true", help="isolated readiness correction candidate")
     args = parser.parse_args()
-    print(prepare(args.source, args.output, hook_trace=args.hook_trace))
+    print(prepare(args.source, args.output, hook_trace=args.hook_trace, ready_after_config=args.ready_after_config))

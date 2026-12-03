@@ -93,8 +93,9 @@ class DirectProvenanceTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 move_readiness_after_config(bad_main, bad_listener)
 
-    def test_readiness_candidate_is_opt_in_trace_only(self):
+    def test_readiness_candidate_still_requires_pinned_inputs(self):
         target = self.root / "uncreated"
-        with self.assertRaisesRegex(ValueError, "requires separate hook-trace"):
+        (self.source / "main.go").write_text("unreviewed")
+        with self.assertRaisesRegex(ValueError, "Unreviewed Mihomo input"):
             prepare(self.source, target, ready_after_config=True)
         self.assertFalse(target.exists())

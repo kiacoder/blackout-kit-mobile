@@ -176,8 +176,10 @@ android {
     def directArmCandidate = directMihomo && !mihomoEmulator
     def hookTrace = project.findProperty("enableMihomoHookTrace") == "true"
     def readyAfterConfig = project.findProperty("enableMihomoReadyAfterConfig") == "true"
-    if (readyAfterConfig && !hookTrace) {
-        throw new GradleException("Readiness candidate requires isolated hook-trace lab")
+    if (readyAfterConfig && (!directMihomo || !mihomoEmulator ||
+            project.findProperty("enableMihomo") != "true" ||
+            gradle.startParameter.taskNames.isEmpty())) {
+        throw new GradleException("Readiness candidate requires isolated direct Mihomo emulator debug tasks")
     }
 
     if (hookTrace && (!directMihomo || !mihomoEmulator ||
@@ -200,11 +202,15 @@ android {
         throw new GradleException("Mihomo emulator requires isolated x86-64 debug tasks")
     }
     if (project.findProperty("enableMihomo") == "true") {
-        def mihomoDir = rootProject.file(hookTrace ? (readyAfterConfig ?
-                "../.cache/mihomo-hook-ready-emulator-jni" : "../.cache/mihomo-hook-trace-emulator-jni") :
+        def mihomoDir = rootProject.file(readyAfterConfig ?
+                (hookTrace ? "../.cache/mihomo-hook-ready-emulator-jni" : "../.cache/mihomo-ready-emulator-jni") :
+                (hookTrace ? "../.cache/mihomo-hook-trace-emulator-jni" :
                 (directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
                 (directMihomo ? "../.cache/mihomo-direct-emulator-jni" :
-                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni"))))
+                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni")))))
+        if (readyAfterConfig && !hookTrace && !new File(mihomoDir, "READY_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing reviewed emulator readiness provenance")
+        }
         if (hookTrace && !new File(mihomoDir, "HOOK_TRACE_PROVENANCE.json").isFile()) {
             throw new GradleException("Missing reviewed emulator hook-trace provenance")
         }

@@ -156,8 +156,6 @@ func BlackoutPublishInheritedTunReady() error {
 
 def prepare(source: Path, output: Path, hook_trace=False, ready_after_config=False) -> Path:
     source, output = source.resolve(), output.resolve()
-    if ready_after_config and not hook_trace:
-        raise ValueError("Readiness candidate requires separate hook-trace lab")
     replacement = {}
     for relative, (pin, anchor, patch) in FILES.items():
         original = source / relative

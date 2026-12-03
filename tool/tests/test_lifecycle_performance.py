@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -152,3 +152,43 @@ class LifecyclePerformanceTest(unittest.TestCase):
         self.assertIsNone(failure_diagnostics(raw + chr(10) + evidence, None, 31)["own_uid"])
         self.assertIsNone(failure_diagnostics(raw + " private", None, 31)["own_uid"])
         self.assertIsNone(failure_diagnostics(raw.replace("after=1", "after=9999999999"), None, 31)["own_uid"])
+
+    def test_thread_audit_order_and_exact_counts(self):
+        rows = fixture(3, "openvpn")
+        def audit(stage):
+            return ("BLACKOUT_THREAD_AUDIT stage=" + stage + " total=19 vpn_worker=0 "
+                    "session_executor=1 binder=5 runtime=7 main=1 other=5")
+        lines = [audit("baseline"), rows[0], audit("first"), rows[1], rows[2],
+                 audit("final"), audit("settled_5s"), audit("settled_30s"), *rows[3:]]
+        raw = chr(10).join(lines)
+        result = parse_thread_audit(raw, 3)
+        self.assertEqual(result["settled_30s"]["total"], 19)
+        self.assertEqual(result["final"]["vpn_worker"], 0)
+        for bad in (lines[1:], lines + [audit("first")],
+                    [line.replace("total=19", "total=20") for line in lines],
+                    [lines[0], lines[2], lines[1], *lines[3:]]):
+            with self.assertRaises(ValueError):
+                parse_thread_audit(chr(10).join(bad), 3)
+
+    def test_partial_thread_snapshots_only_in_failure_diagnostics(self):
+        raw = ("OPENVPN_CANDIDATE_FAIL phase=tcp type=ConnectException cycle=4"
+               + chr(10) + "BLACKOUT_THREAD_AUDIT stage=baseline total=19 vpn_worker=0 "
+               "session_executor=1 binder=5 runtime=7 main=1 other=5")
+        result = failure_diagnostics(raw, None, 100)
+        self.assertEqual(result["thread_audit_partial"]["baseline"]["total"], 19)
+        self.assertNotIn("thread_audit_partial", failure_diagnostics(raw.replace("total=19", "total=20"), None, 100))
+        with self.assertRaises(ValueError):
+            parse_thread_audit(raw, 100)
+
+    def test_resource_trend_excludes_initial_cycle_and_cold_processes(self):
+        rows = parse_block(chr(10).join(fixture(21, "openvpn")), "openvpn", 21)
+        rows[0]["threads_after"] = 100
+        for row in rows[1:11]:
+            row["threads_after"] = 19
+        for row in rows[11:]:
+            row["threads_after"] = 23
+        self.assertEqual(summary(rows, "warm")["threads"]["warm_trend"],
+                         {"window_cycles": 10, "first_median": 19,
+                          "last_median": 23, "delta": 4})
+        self.assertNotIn("warm_trend", summary(rows[:-1], "warm")["threads"])
+        self.assertNotIn("warm_trend", summary(rows, "cold")["threads"])

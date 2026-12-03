@@ -32,12 +32,16 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     private String phase = "load";
     private String lifecycleCycles;
     private int lifecycleCycle;
+    private boolean threadAudit;
+    private final StringBuilder threadEvidence = new StringBuilder();
+    private String bulkReport;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         fixture = args.getString("fixture");
         mode = args.getString("mode", "cert");
         lifecycleCycles = args.getString("cycles");
+        threadAudit = "true".equals(args.getString("threadAudit"));
         start();
     }
 
@@ -72,15 +76,46 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 return;
             }
             loadContract();
+            if ("bulk-throughput".equals(mode)) {
+                require(fixture != null);
+                require(!BlackoutVpnService.Companion.isRunning());
+                require(!BlackoutVpnService.Companion.isTunnelHeld());
+                require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
+                phase = "bulk-direct";
+                String direct = OpenVpnBulkProbe.measure(getTargetContext(), false);
+                trafficContract(null);
+                require(bulkReport != null);
+                result.putString("stream", "\n" + direct + bulkReport + "OPENVPN_BULK_PASS\n");
+                finish(Activity.RESULT_OK, result);
+                return;
+            }
             if ("lifecycle".equals(mode)) {
                 require(fixture != null);
                 StringBuilder report = new StringBuilder("\n");
                 int cycles = LifecycleTiming.cycles(lifecycleCycles);
+                if (threadAudit) {
+                    require(cycles >= 3);
+                    appendThreadAudit(report, "baseline");
+                }
                 for (int i = 1; i <= cycles; i++) {
                     lifecycleCycle = i;
                     LifecycleTiming timing = new LifecycleTiming();
                     trafficContract(timing);
                     report.append(timing.sample("openvpn", i));
+                    if (threadAudit && i == 1) appendThreadAudit(report, "first");
+                }
+                if (threadAudit) {
+                    appendThreadAudit(report, "final");
+                    SystemClock.sleep(5000);
+                    require(!BlackoutVpnService.Companion.isRunning());
+                    require(!BlackoutVpnService.Companion.isTunnelHeld());
+                    require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
+                    appendThreadAudit(report, "settled_5s");
+                    SystemClock.sleep(25000);
+                    require(!BlackoutVpnService.Companion.isRunning());
+                    require(!BlackoutVpnService.Companion.isTunnelHeld());
+                    require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
+                    appendThreadAudit(report, "settled_30s");
                 }
                 result.putString("stream", report.append("BLACKOUT_LIFECYCLE_PASS\n").toString());
                 finish(Activity.RESULT_OK, result);
@@ -96,9 +131,16 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                     : MihomoEmulatorAcceptance.payloadFailureDetail(failure);
             result.putString("stream", "\nOPENVPN_CANDIDATE_FAIL phase=" + phase
                     + " type=" + failure.getClass().getSimpleName() + detail
-                    + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n");
+                    + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n"
+                    + threadEvidence);
             finish(Activity.RESULT_CANCELED, result);
         }
+    }
+
+    private void appendThreadAudit(StringBuilder report, String stage) throws java.io.IOException {
+        String snapshot = LifecycleThreadAudit.snapshot(stage);
+        report.append(snapshot);
+        threadEvidence.append(snapshot);
     }
 
     private void loadContract() {
@@ -222,6 +264,10 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
                 require(link.getDnsServers().contains(InetAddress.getByName("fd77:77::1")));
                 phase = "ipv6-payloads";
                 ipv6Payloads();
+            }
+            if ("bulk-throughput".equals(mode)) {
+                phase = "bulk-tunnel";
+                bulkReport = OpenVpnBulkProbe.measure(context, true);
             }
             if (timing != null) timing.trafficReady();
             if ("handover".equals(mode)) handover(context, expectedDns);

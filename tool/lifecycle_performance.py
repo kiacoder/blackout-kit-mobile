@@ -92,10 +92,60 @@ def failure_diagnostics(raw, fixture, cycles):
             "running": running == "true", "held": held == "true",
             "vpn_active": active == "true", "network_changed": changed == "true",
         }
-    return {"failure": detail, "own_uid": own_uid, "fixture_counts": (
+    result = {"failure": detail, "own_uid": own_uid, "fixture_counts": (
         {marker: lines.count(marker) for marker in FIXTURE_COUNTERS} if lines is not None else None
     )}
+    if detail is not None and detail.startswith("OPENVPN_CANDIDATE_FAIL "):
+        try:
+            partial, _ = thread_audit_rows(raw)
+        except ValueError:
+            partial = {}
+        if partial:
+            result["thread_audit_partial"] = partial
+    return result
 
+
+
+THREAD_STAGES = ("baseline", "first", "final", "settled_5s", "settled_30s")
+THREAD_CLASSES = ("vpn_worker", "session_executor", "binder", "runtime", "main", "other")
+THREAD_ROW = re.compile(
+    r"BLACKOUT_THREAD_AUDIT stage=([a-z0-9_]+) total=([1-9][0-9]{0,3})"
+    + "".join(r" " + key + r"=(0|[1-9][0-9]{0,3})" for key in THREAD_CLASSES)
+)
+
+
+def thread_audit_rows(raw):
+    """Parse only the fixed, ordered snapshot prefix; no raw names or IDs."""
+    lines = [line.strip() for line in raw.splitlines()]
+    result = {}
+    locations = []
+    for index, line in enumerate(lines):
+        if not line.startswith("BLACKOUT_THREAD_AUDIT"):
+            continue
+        match = THREAD_ROW.fullmatch(line)
+        if not match or len(result) >= len(THREAD_STAGES) or match[1] != THREAD_STAGES[len(result)]:
+            raise ValueError("Invalid thread audit inventory")
+        total = int(match[2])
+        counts = dict(zip(THREAD_CLASSES, map(int, match.groups()[2:])))
+        if total > 1024 or sum(counts.values()) != total:
+            raise ValueError("Invalid thread audit counts")
+        result[match[1]] = {"total": total, **counts}
+        locations.append(index)
+    return result, locations
+
+
+def parse_thread_audit(raw, cycles):
+    """Require the complete ordered inventory within successful lifecycle output."""
+    lines = [line.strip() for line in raw.splitlines()]
+    result, locations = thread_audit_rows(raw)
+    if tuple(result) != THREAD_STAGES:
+        raise ValueError("Incomplete thread audit")
+    sample_positions = [i for i, line in enumerate(lines) if line.startswith("BLACKOUT_LIFECYCLE_SAMPLE")]
+    if (len(sample_positions) != cycles or not locations[0] < sample_positions[0] < locations[1]
+            < sample_positions[1] <= sample_positions[-1] < locations[2]
+            < locations[3] < locations[4] < lines.index("BLACKOUT_LIFECYCLE_PASS")):
+        raise ValueError("Thread audit markers out of order")
+    return result
 
 
 def summary(rows, mode):
@@ -119,6 +169,15 @@ def summary(rows, mode):
             "max_after": max(row[field + "_after"] for row in rows),
             "max_cycle_delta": max(row[field + "_after"] - row[field + "_before"] for row in rows),
         }
+        # A trend only has meaning within a continuous process. With at
+        # least 20 measured cycles use non-overlapping ten-cycle windows.
+        if mode == "warm" and len(measured) >= 20:
+            first = statistics.median(row[field + "_after"] for row in measured[:10])
+            last = statistics.median(row[field + "_after"] for row in measured[-10:])
+            result[field]["warm_trend"] = {
+                "window_cycles": 10, "first_median": first,
+                "last_median": last, "delta": last - first,
+            }
     return result
 
 
@@ -165,6 +224,9 @@ def execute(args):
             or args.output.exists() or failure_path(args.output).exists()
             or not args.output.parent.is_dir()):
         raise ValueError("Require disposable emulator, exact APK hashes, 1-100 cycles and new report path")
+    thread_audit = getattr(args, "thread_audit", False)
+    if thread_audit and (args.engine != "openvpn" or args.mode != "warm" or args.cycles < 3):
+        raise ValueError("Thread audit requires OpenVPN warm mode with 3-100 cycles")
     adb, serial = args.adb, args.serial
     package = PACKAGES[args.engine]
     test_package = package + ".test"
@@ -190,6 +252,7 @@ def execute(args):
     root = Path(__file__).resolve().parents[1]
     name = "blackout-lifecycle-" + uuid.uuid4().hex
     rows, evidence = [], []
+    thread_observations = None
     cleanup_ok = True
     consent_attempted = False
     started = False
@@ -236,12 +299,16 @@ def execute(args):
                     force_stop()
                 invocation = [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
                               "-e", "mode", "lifecycle", "-e", "cycles", str(cycles)]
+                if thread_audit:
+                    invocation += ["-e", "threadAudit", "true"]
                 if profile:
                     invocation += ["-e", "fixture", profile]
                 invocation += [test_package + "/com.blackoutkit.vpn." + RUNNERS[args.engine]]
-                raw = command(*invocation, timeout=min(7200, 80 * cycles + 30))
+                raw = command(*invocation, timeout=min(7200, 80 * cycles + (65 if thread_audit else 30)))
                 try:
                     batch = parse_block(raw, args.engine, cycles)
+                    if thread_audit:
+                        thread_observations = parse_thread_audit(raw, cycles)
                 except ValueError:
                     try:
                         fixture = command("docker", "logs", name) if args.engine == "mihomo" else None
@@ -313,6 +380,9 @@ def execute(args):
                            "OpenVPN certificate IPv4 fixture only (native load contract precedes timing); "
                            "Mihomo dual-stack own UID, not independent UID.",
         }
+        if thread_audit:
+            report["thread_audit"] = thread_observations
+            report["limitations"] += " Thread classes are coarse own-process comm categories, not stack traces; audit observations add overhead outside measured intervals."
         publish_report(args.output, report)
         print("BLACKOUT_LIFECYCLE_ACCEPTANCE_PASS", flush=True)
 
@@ -325,6 +395,7 @@ def main():
     parser.add_argument("--engine", choices=PACKAGES, required=True)
     parser.add_argument("--mode", choices=("cold", "warm"), required=True)
     parser.add_argument("--cycles", type=int, required=True)
+    parser.add_argument("--thread-audit", action="store_true")
     parser.add_argument("--engine-apk-sha256", required=True)
     parser.add_argument("--test-apk-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)

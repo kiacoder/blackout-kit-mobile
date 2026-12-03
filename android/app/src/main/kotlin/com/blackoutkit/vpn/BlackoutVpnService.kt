@@ -342,7 +342,10 @@ class BlackoutVpnService : VpnService() {
         // Capture this request's callback; a late start may not consume a
         // later connection's callback. Ticket checks also run at UI delivery.
         val completion = connectResultCallback
-        sessions.start(cleanup = ::teardown, start = { ticket ->
+        val disposeHandoff: () -> Unit = {
+            request.openVpnProfileToken?.let(OpenVpnProfileHandoff::discard)
+        }
+        val accepted = sessions.start(cleanup = ::teardown, start = { ticket ->
             when {
                 !EngineSessionAdmission.process.claim(sessionOwner) ->
                     setupFailure(
@@ -355,14 +358,14 @@ class BlackoutVpnService : VpnService() {
                 else -> proxy.establish(request, ticket)
             }
         }, complete = { ok ->
-            request.openVpnProfileToken?.let(OpenVpnProfileHandoff::discard)
             clearConnectResultCallback(completion)
             completion?.invoke(ok)
             if (!ok) {
                 notifyStatus("error")
                 if (!cleanupPending) finishService(startId)
             }
-        })
+        }, finished = disposeHandoff)
+        if (accepted == null) disposeHandoff()
     }
 
     private fun setupFailure(

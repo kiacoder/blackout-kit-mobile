@@ -154,4 +154,90 @@ class VpnSessionExecutorTest {
         assertTrue(stopWasCleaned)
         executor.stop(cleanup = {}, close = true)
     }
+
+    @Test
+    fun supersededQueuedStartDisposesHandoffWithoutRunningOrPublishing() {
+        val executor = VpnSessionExecutor(dispatch = { it() })
+        val entered = CountDownLatch(1)
+        val unblock = CountDownLatch(1)
+        val discarded = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val secret = OpenVpnCredentials(byteArrayOf(1), byteArrayOf(2))
+        val token = OpenVpnProfileHandoff.stage("synthetic-profile", secret)
+        try {
+            executor.start(cleanup = {}, start = {
+                entered.countDown()
+                unblock.await(2, TimeUnit.SECONDS)
+                true
+            }, complete = {})
+            assertTrue(entered.await(2, TimeUnit.SECONDS))
+            executor.start(cleanup = { events.add("cleanup") }, start = {
+                events.add("start")
+                true
+            }, complete = { events.add("complete") }, finished = {
+                OpenVpnProfileHandoff.discard(token)
+                discarded.countDown()
+            })
+            executor.stop(cleanup = {}, complete = { _, _ -> closed.countDown() }, close = true)
+            unblock.countDown()
+            assertTrue(discarded.await(2, TimeUnit.SECONDS))
+            assertTrue(closed.await(2, TimeUnit.SECONDS))
+            assertTrue(events.isEmpty())
+            assertTrue(secret.username.all { it == 0.toByte() })
+            assertTrue(secret.password.all { it == 0.toByte() })
+            assertEquals(null, OpenVpnProfileHandoff.take(token))
+        } finally {
+            unblock.countDown()
+            executor.stop(cleanup = {}, close = true)
+            OpenVpnProfileHandoff.discard(token)
+        }
+    }
+
+    @Test
+    fun requestDisposalDoesNotDependOnUiDispatch() {
+        val deliveries = java.util.concurrent.LinkedBlockingQueue<() -> Unit>()
+        val executor = VpnSessionExecutor(dispatch = { deliveries.add(it) })
+        val finished = CountDownLatch(1)
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        try {
+            executor.start(cleanup = {}, start = { true }, complete = {
+                events.add("old-complete")
+            }, finished = {
+                events.add("old-finished")
+                finished.countDown()
+            })
+            assertTrue(finished.await(2, TimeUnit.SECONDS))
+            val oldDelivery = deliveries.poll(2, TimeUnit.SECONDS) ?: error("No delivery")
+            executor.start(cleanup = {}, start = { true }, complete = {
+                events.add("new-complete")
+            }, finished = { events.add("new-finished") })
+            oldDelivery()
+            val newDelivery = deliveries.poll(2, TimeUnit.SECONDS) ?: error("No delivery")
+            newDelivery()
+            assertEquals(listOf("old-finished", "new-finished", "new-complete"), events.toList())
+        } finally {
+            executor.stop(cleanup = {}, close = true)
+        }
+    }
+
+    @Test
+    fun failedStartDisposesBeforePublishingAndRefusedStartLeavesCallerOwnership() {
+        val executor = VpnSessionExecutor(dispatch = { it() })
+        val completed = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        val events = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        executor.start(cleanup = {}, start = { throw IllegalStateException("synthetic") }, complete = {
+            assertFalse(it)
+            events.add("complete")
+            completed.countDown()
+        }, finished = { events.add("finished") })
+        assertTrue(completed.await(2, TimeUnit.SECONDS))
+        executor.stop(cleanup = {}, complete = { _, _ -> closed.countDown() }, close = true)
+        assertTrue(closed.await(2, TimeUnit.SECONDS))
+        assertEquals(null, executor.start(cleanup = {}, start = { true }, complete = {},
+            finished = { events.add("refused") }))
+        assertEquals(listOf("finished", "complete"), events.toList())
+    }
+
 }

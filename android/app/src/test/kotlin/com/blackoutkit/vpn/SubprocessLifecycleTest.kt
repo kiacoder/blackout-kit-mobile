@@ -130,6 +130,67 @@ class SubprocessLifecycleTest {
     }
 
     @Test
+    fun slowGreetingCannotRenewTheOverallDeadline() {
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val thread =
+            Thread {
+                try {
+                    server.accept().use { socket ->
+                        java.io.DataInputStream(socket.getInputStream()).readFully(ByteArray(3))
+                        Thread.sleep(250)
+                        socket.getOutputStream().write(5)
+                        socket.getOutputStream().flush()
+                        Thread.sleep(250)
+                        socket.getOutputStream().write(0)
+                    }
+                } catch (_: java.io.IOException) {
+                    // The client must be allowed to close before the final byte.
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        try {
+            assertEquals(false, LocalSocksReadiness.await("127.0.0.1", server.localPort, 400))
+        } finally {
+            server.close()
+            thread.join(2000)
+        }
+    }
+
+    @Test
+    fun authenticationSharesTheGreetingDeadline() {
+        val auth = MihomoLocalAuth.create()
+        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
+        val thread =
+            Thread {
+                try {
+                    server.accept().use { socket ->
+                        val input = java.io.DataInputStream(socket.getInputStream())
+                        input.readFully(ByteArray(3))
+                        Thread.sleep(250)
+                        socket.getOutputStream().write(byteArrayOf(5, 2))
+                        socket.getOutputStream().flush()
+                        input.readFully(ByteArray(auth.packet().size))
+                        Thread.sleep(250)
+                        socket.getOutputStream().write(byteArrayOf(1, 0))
+                    }
+                } catch (_: java.io.IOException) {
+                    // A client enforcing its budget may close first.
+                }
+            }.apply {
+                isDaemon = true
+                start()
+            }
+        try {
+            assertEquals(false, LocalSocksReadiness.awaitAuthenticated("127.0.0.1", server.localPort, 400, auth))
+        } finally {
+            server.close()
+            thread.join(2000)
+        }
+    }
+
+    @Test
     fun localSocksReadinessRejectsUnavailableEndpoint() {
         val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
         val port = server.localPort

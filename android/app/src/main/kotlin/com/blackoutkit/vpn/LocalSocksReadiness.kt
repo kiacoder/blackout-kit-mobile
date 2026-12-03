@@ -34,51 +34,62 @@ internal object LocalSocksReadiness {
         timeoutMs: Int,
         auth: MihomoLocalAuth?,
     ): Boolean {
-        val deadline = TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) + timeoutMs.coerceAtLeast(0)
-        var remaining = deadline - TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-        while (remaining > 0) {
-            val attemptBudget = minOf(remaining, ATTEMPT_TIMEOUT_MS).toInt().coerceAtLeast(1)
-            if (attempt(host, port, attemptBudget, auth)) return true
-            if (deadline - TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) <= RETRY_INTERVAL_MS ||
-                !pauseBeforeRetry()
-            ) {
-                break
-            }
-            remaining = deadline - TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0).toLong())
+        while (deadline - System.nanoTime() > 0) {
+            val now = System.nanoTime()
+            val attemptDeadline =
+                now + minOf(
+                    (deadline - now).coerceAtLeast(0),
+                    TimeUnit.MILLISECONDS.toNanos(ATTEMPT_TIMEOUT_MS),
+                )
+            if (attempt(host, port, attemptDeadline, auth) && deadline - System.nanoTime() > 0) return true
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= TimeUnit.MILLISECONDS.toNanos(RETRY_INTERVAL_MS) || !pauseBeforeRetry(remaining)) break
         }
         return false
     }
 
-    private fun pauseBeforeRetry(): Boolean =
+    private fun pauseBeforeRetry(remainingNs: Long): Boolean =
         try {
-            Thread.sleep(RETRY_INTERVAL_MS)
+            TimeUnit.NANOSECONDS.sleep(minOf(remainingNs, TimeUnit.MILLISECONDS.toNanos(RETRY_INTERVAL_MS)))
             true
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
         }
 
-    /** One SOCKS5 greeting. False on refusal, timeout or a bad reply. */
+    private fun remainingMillis(deadline: Long): Int {
+        val remaining = deadline - System.nanoTime()
+        if (remaining <= 0) throw java.net.SocketTimeoutException("Readiness deadline exceeded")
+        // Round up a partial millisecond rather than setting SO_TIMEOUT=0.
+        return ((remaining + 999_999) / 1_000_000).coerceAtLeast(1).toInt()
+    }
+
+    private fun readBeforeDeadline(socket: Socket, deadline: Long): Int {
+        socket.soTimeout = remainingMillis(deadline)
+        return socket.getInputStream().read()
+    }
+
+    /** One SOCKS5 handshake, sharing one monotonic budget across all reads. */
     private fun attempt(
         host: String,
         port: Int,
-        timeoutMs: Int,
+        deadline: Long,
         auth: MihomoLocalAuth?,
     ): Boolean =
         try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress(host, port), timeoutMs)
-                socket.soTimeout = timeoutMs
+                socket.connect(InetSocketAddress(host, port), remainingMillis(deadline))
                 val output = socket.getOutputStream()
-                val input = socket.getInputStream()
                 val requested = if (auth == null) NO_AUTH_METHOD else 2
                 output.write(byteArrayOf(SOCKS_VERSION.toByte(), 0x01, requested.toByte()))
                 output.flush()
-                val version = input.read()
-                val method = input.read()
+                val version = readBeforeDeadline(socket, deadline)
+                val method = readBeforeDeadline(socket, deadline)
                 version == SOCKS_VERSION &&
                     method == requested &&
-                    (auth == null || authenticate(socket, auth))
+                    (auth == null || authenticate(socket, auth, deadline)) &&
+                    deadline - System.nanoTime() > 0
             }
         } catch (_: Exception) {
             false
@@ -87,13 +98,14 @@ internal object LocalSocksReadiness {
     private fun authenticate(
         socket: Socket,
         auth: MihomoLocalAuth,
+        deadline: Long,
     ): Boolean {
         val request = auth.packet()
         return try {
+            remainingMillis(deadline)
             socket.getOutputStream().write(request)
             socket.getOutputStream().flush()
-            val input = socket.getInputStream()
-            input.read() == 1 && input.read() == 0
+            readBeforeDeadline(socket, deadline) == 1 && readBeforeDeadline(socket, deadline) == 0
         } finally {
             request.fill(0)
         }

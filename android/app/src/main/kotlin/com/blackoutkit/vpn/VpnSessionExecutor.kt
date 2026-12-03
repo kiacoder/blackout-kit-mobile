@@ -31,34 +31,44 @@ internal class VpnSessionExecutor(
         }
     }
 
-    /** cleanup and start run only on the owner thread, never concurrently. */
+    /**
+     * Cleanup and start run only on the owner thread, never concurrently.
+     * [finished] releases request-local staging even for a stale queued start;
+     * it must not mutate engine state or publish a UI result. A refused start
+     * returns null and leaves staging ownership with the caller.
+     */
     fun start(
         cleanup: () -> Unit,
         start: (Ticket) -> Boolean,
         complete: (Boolean) -> Unit,
+        finished: () -> Unit = {},
     ): Ticket? =
         synchronized(gate) {
             if (closed) return@synchronized null
             val ticket = Ticket(generation.incrementAndGet())
             worker.execute {
-                if (!ticket.isCurrent()) return@execute
                 var success = false
                 try {
-                    cleanup()
-                    if (ticket.isCurrent()) success = start(ticket)
-                } catch (_: Exception) {
-                    // Native error messages may contain profile secrets. The adapter
-                    // owns user-safe diagnostics; the coordinator reports failure only.
-                } catch (_: LinkageError) {
-                    // Missing/wrong ABI native library must not kill the process.
-                } finally {
-                    if (!success || !ticket.isCurrent()) {
-                        try {
-                            cleanup()
-                        } catch (_: Exception) {
-                        } catch (_: LinkageError) {
+                    if (!ticket.isCurrent()) return@execute
+                    try {
+                        cleanup()
+                        if (ticket.isCurrent()) success = start(ticket)
+                    } catch (_: Exception) {
+                        // Native error messages may contain profile secrets. The adapter
+                        // owns user-safe diagnostics; the coordinator reports failure only.
+                    } catch (_: LinkageError) {
+                        // Missing/wrong ABI native library must not kill the process.
+                    } finally {
+                        if (!success || !ticket.isCurrent()) {
+                            try {
+                                cleanup()
+                            } catch (_: Exception) {
+                            } catch (_: LinkageError) {
+                            }
                         }
                     }
+                } finally {
+                    finished()
                 }
                 ticket.publish { complete(success) }
             }

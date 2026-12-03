@@ -30,9 +30,9 @@ impl Hysteria2Dialer {
         sni: Option<String>,
         insecure: bool,
         hop_ports_str: Option<&str>,
-        up_mbps: Option<u32>,
-        down_mbps: Option<u32>,
+        bandwidth_mbps: (Option<u32>, Option<u32>),
     ) -> Self {
+        let (up_mbps, down_mbps) = bandwidth_mbps;
         let mut hop_ports = Vec::new();
         if let Some(spec) = hop_ports_str {
             for part in spec.split(',') {
@@ -87,5 +87,36 @@ impl Hysteria2Dialer {
         let mut buf = Vec::with_capacity(32);
         buf.extend_from_slice(self.password.as_bytes());
         buf
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grouped_bandwidth_preserves_defaults_and_explicit_values() {
+        let config = Hysteria2Dialer::new(
+            "fixture.invalid".into(),
+            443,
+            "fixture".into(),
+            None,
+            false,
+            Some("443,445-446"),
+            (Some(12), None),
+        );
+        assert_eq!((config.up_mbps, config.down_mbps), (12, 100));
+        assert_eq!(config.hop_ports, [443, 445, 446]);
+        let config = Hysteria2Dialer::new(
+            "fixture.invalid".into(),
+            443,
+            "fixture".into(),
+            None,
+            false,
+            None,
+            (None, Some(34)),
+        );
+        assert_eq!((config.up_mbps, config.down_mbps), (100, 34));
+        assert_eq!(config.hop_ports, [443]);
     }
 }

@@ -302,9 +302,14 @@ class TesterService {
   }
 
   /// Average reliability percentage across all tested configs.
-  double getAverageReliability(List<TestResult> results) {
-    if (results.isEmpty) return 0;
-    final total = results.fold(0.0, (sum, r) => sum + r.reliability);
-    return total / results.length;
+  double getAverageReliability(Iterable<TestResult> results) {
+    // Consume the existing result view once; do not copy the full library.
+    var count = 0;
+    var total = 0.0;
+    for (final result in results) {
+      total += result.reliability;
+      count++;
+    }
+    return count == 0 ? 0 : total / count;
   }
 }

@@ -1,7 +1,7 @@
 name: Code quality
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
   push:
     branches: [main, 'arena/**']
   workflow_dispatch:
@@ -71,6 +71,18 @@ jobs:
       - run: python -m ruff check tool
       - run: python -m compileall -q tool
 
+  powershell:
+    name: Windows benchmark result validation
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Validate benchmark markers and sample inventory
+        shell: powershell
+        run: .\tool\test_mihomo_probe_result_windows.ps1
+
   rust:
     name: Rust Clippy and regression tests
     runs-on: ubuntu-latest
@@ -83,7 +95,7 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: clippy, rustfmt
-      - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: native/blackout-core
       - run: cargo test --locked
         working-directory: native/blackout-core

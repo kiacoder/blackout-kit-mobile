@@ -23,7 +23,7 @@ mod packet;
 mod tests;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -41,7 +41,10 @@ const TUN_MTU: usize = 1400;
 const TCP_MAX_FLOWS: usize = 256;
 const UDP_MAX_FLOWS: usize = 256;
 const TCP_SOCKET_BUFFER_BYTES: usize = 32 * 1024;
-const UPSTREAM_CHANNEL_CAPACITY: usize = 64;
+const UPSTREAM_CHANNEL_CAPACITY: usize = 16;
+const PENDING_CHUNK_LIMIT: usize = 4;
+const INGRESS_PACKET_LIMIT: usize = 256;
+const UDP_RECEIVE_BUDGET: usize = 16;
 const EGRESS_CHANNEL_CAPACITY: usize = 4096;
 /// Netstack servicing cadence. Fast enough for interactive traffic;
 /// smoltcp timers (retransmits, delayed ACKs) tick between polls.
@@ -56,45 +59,147 @@ const CORE_INTERFACE_ADDR: (u8, u8, u8, u8) = (10, 111, 222, 2);
 const CORE_INTERFACE_PREFIX: u8 = 30;
 
 pub struct TunDevice {
-    pub fd: i32,
+    #[cfg(unix)]
+    io: tokio::io::unix::AsyncFd<std::os::fd::OwnedFd>,
 }
 
 impl TunDevice {
-    pub fn new(fd: i32) -> Self {
-        Self { fd }
+    /// Duplicate the caller's nonblocking descriptor exactly once. Never
+    /// alter its shared file-status flags or take ownership of the original.
+    /// Must be called in a Tokio runtime with I/O enabled.
+    #[cfg(unix)]
+    pub fn new(fd: i32) -> std::io::Result<Self> {
+        use std::os::fd::FromRawFd;
+        // SAFETY: fcntl checks the supplied descriptor; the successful
+        // duplicate is independently owned and closed by OwnedFd.
+        let duplicate = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if duplicate < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let owned = unsafe { std::os::fd::OwnedFd::from_raw_fd(duplicate) };
+        let flags = unsafe { libc::fcntl(duplicate, libc::F_GETFL) };
+        if flags < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        if flags & libc::O_NONBLOCK == 0 {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "TUN descriptor must already be nonblocking",
+            ));
+        }
+        Ok(Self {
+            // SAFETY: OwnedFd retains the same live descriptor until the
+            // AsyncFd registration is dropped; no external close or replace.
+            io: unsafe { tokio::io::unix::AsyncFd::register(owned)? },
+        })
     }
 
-    /// Reads an IP packet from the TUN file descriptor into the provided buffer.
+    #[cfg(not(unix))]
+    pub fn new(_fd: i32) -> std::io::Result<Self> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+
     #[cfg(unix)]
     pub async fn read_packet(&self, buf: &mut [u8]) -> std::io::Result<usize> {
-        use std::os::fd::FromRawFd;
-        use tokio::io::AsyncReadExt;
-        let mut file = unsafe { tokio::fs::File::from_raw_fd(self.fd) };
-        let n = file.read(buf).await?;
-        std::mem::forget(file);
-        Ok(n)
+        use std::os::fd::AsRawFd;
+        loop {
+            let mut ready = self.io.readable().await?;
+            match ready.try_io(|inner| {
+                let n =
+                    unsafe { libc::read(inner.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+                if n < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else {
+                    Ok(n as usize)
+                }
+            }) {
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(result) => return result,
+                Err(_) => continue,
+            }
+        }
     }
 
     #[cfg(not(unix))]
     pub async fn read_packet(&self, _buf: &mut [u8]) -> std::io::Result<usize> {
-        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        Ok(0)
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
     }
 
-    /// Writes an IP packet back to the TUN file descriptor.
     #[cfg(unix)]
     pub async fn write_packet(&self, buf: &[u8]) -> std::io::Result<usize> {
-        use std::os::fd::FromRawFd;
-        use tokio::io::AsyncWriteExt;
-        let mut file = unsafe { tokio::fs::File::from_raw_fd(self.fd) };
-        file.write_all(buf).await?;
-        std::mem::forget(file);
-        Ok(buf.len())
+        use std::os::fd::AsRawFd;
+        loop {
+            let mut ready = self.io.writable().await?;
+            match ready.try_io(|inner| {
+                let n = unsafe { libc::write(inner.as_raw_fd(), buf.as_ptr().cast(), buf.len()) };
+                if n < 0 {
+                    Err(std::io::Error::last_os_error())
+                } else if n as usize != buf.len() {
+                    // TUN writes are packet-oriented. Never send a short
+                    // write's remainder as a separate malformed packet.
+                    Err(std::io::Error::from(std::io::ErrorKind::WriteZero))
+                } else {
+                    Ok(n as usize)
+                }
+            }) {
+                Ok(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Ok(result) => return result,
+                Err(_) => continue,
+            }
+        }
     }
 
     #[cfg(not(unix))]
-    pub async fn write_packet(&self, buf: &[u8]) -> std::io::Result<usize> {
-        Ok(buf.len())
+    pub async fn write_packet(&self, _buf: &[u8]) -> std::io::Result<usize> {
+        Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tun_device_tests {
+    use super::*;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::net::UnixDatagram;
+
+    #[tokio::test]
+    async fn cancellation_and_drop_preserve_borrowed_descriptor() {
+        let (original, peer) = UnixDatagram::pair().unwrap();
+        original.set_nonblocking(true).unwrap();
+        let device = TunDevice::new(original.as_raw_fd()).unwrap();
+        let duplicate = device.io.get_ref().as_raw_fd();
+        assert_ne!(duplicate, original.as_raw_fd());
+        assert_ne!(
+            unsafe { libc::fcntl(duplicate, libc::F_GETFD) } & libc::FD_CLOEXEC,
+            0
+        );
+        let mut buf = [0; 32];
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), device.read_packet(&mut buf))
+                .await
+                .is_err()
+        );
+        peer.send(b"fixture").unwrap();
+        let n = tokio::time::timeout(Duration::from_secs(1), device.read_packet(&mut buf))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&buf[..n], b"fixture");
+        assert_eq!(device.write_packet(b"reply").await.unwrap(), 5);
+        assert_eq!(peer.recv(&mut buf).unwrap(), 5);
+        drop(device);
+        peer.send(b"still-open").unwrap();
+        assert_eq!(original.recv(&mut buf).unwrap(), 10);
+        assert_eq!(&buf[..10], b"still-open");
+    }
+
+    #[tokio::test]
+    async fn blocking_descriptor_is_rejected_without_changing_flags() {
+        let (original, _peer) = UnixDatagram::pair().unwrap();
+        let fd = original.as_raw_fd();
+        let before = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        assert!(TunDevice::new(fd).is_err());
+        assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFL) }, before);
+        assert!(TunDevice::new(-1).is_err());
     }
 }
 
@@ -112,6 +217,7 @@ pub struct NetstackCore {
     iface: Interface,
     sockets: SocketSet<'static>,
     tcp_flows: HashMap<FlowKey, TcpFlow>,
+    pumps: tokio::task::JoinSet<()>,
     udp_flows: HashMap<FlowKey, UdpFlow>,
     outbound: TcpOutbound,
     /// UDP relay is only safe when traffic is NOT proxied; with a proxy
@@ -161,6 +267,7 @@ impl NetstackCore {
             iface,
             sockets,
             tcp_flows: HashMap::new(),
+            pumps: tokio::task::JoinSet::new(),
             udp_flows: HashMap::new(),
             outbound,
             udp_relay_enabled,
@@ -177,6 +284,9 @@ impl NetstackCore {
     /// relayed directly (they never enter smoltcp); TCP packets may create
     /// a masquerade listener before smoltcp consumes the SYN.
     pub async fn ingest(&mut self, packet: Vec<u8>) {
+        if packet.len() > TUN_MTU || self.device.ingress.len() >= INGRESS_PACKET_LIMIT {
+            return;
+        }
         if let Some(header) = packet::PacketHeader::parse(&packet) {
             if !header.src_ip.is_ipv4() {
                 // IPv6 not relayed yet — dropped (counted by the driver).
@@ -207,6 +317,8 @@ impl NetstackCore {
                 }
                 _ => return,
             }
+        } else {
+            return;
         }
         self.device.ingress.push_back(packet);
     }
@@ -215,6 +327,11 @@ impl NetstackCore {
     /// pump established TCP flows, pump UDP relay responses, and run the
     /// periodic cleanup.
     pub async fn tick(&mut self) {
+        while let Some(result) = self.pumps.try_join_next() {
+            if result.is_err_and(|e| !e.is_cancelled()) {
+                tracing::warn!("upstream pump terminated unexpectedly");
+            }
+        }
         let now = smoltcp::time::Instant::from_millis(self.now_ms());
         let Self {
             iface,
@@ -266,6 +383,11 @@ impl NetstackCore {
             // a) Handshake finished → dial upstream through the dispatcher.
             if !flow.connecting && socket.state() == TcpState::Established {
                 flow.connecting = true;
+                if self.pumps.len() >= TCP_MAX_FLOWS {
+                    socket.abort();
+                    flow.dead = true;
+                    continue;
+                }
                 // Two channels: pump→netstack (upstream data) and
                 // netstack→pump (app data). Both directions need capacity.
                 let (to_netstack_tx, net_rx) =
@@ -273,12 +395,13 @@ impl NetstackCore {
                 let (net_tx, to_pump_rx) = mpsc::channel::<UpstreamMsg>(UPSTREAM_CHANNEL_CAPACITY);
                 flow.up_tx = Some(net_tx);
                 flow.up_rx = Some(net_rx);
-                flows::spawn_upstream_pump(
+                flow.pump = Some(flows::spawn_upstream_pump(
+                    &mut self.pumps,
                     self.outbound.clone(),
                     key.target(),
                     to_netstack_tx,
                     to_pump_rx,
-                );
+                ));
             }
 
             // b) Stale dial guard: never-established flows are torn down.
@@ -290,7 +413,20 @@ impl NetstackCore {
 
             // c) Drain upstream messages into the pending queue.
             if let Some(up_rx) = flow.up_rx.as_mut() {
-                while let Ok(msg) = up_rx.try_recv() {
+                // Leave excess data in the bounded channel to propagate
+                // backpressure to the upstream stream.
+                while flow.pending_to_socket.len() < PENDING_CHUNK_LIMIT {
+                    let msg = match up_rx.try_recv() {
+                        Ok(msg) => msg,
+                        Err(mpsc::error::TryRecvError::Empty) => break,
+                        Err(mpsc::error::TryRecvError::Disconnected) => {
+                            if !flow.upstream_eof_seen {
+                                socket.abort();
+                                flow.dead = true;
+                            }
+                            break;
+                        }
+                    };
                     match msg {
                         UpstreamMsg::Data(chunk) => {
                             flow.pending_to_socket.push_back(chunk);
@@ -330,7 +466,7 @@ impl NetstackCore {
                     }
                 }
             }
-            if flow.upstream_eof_seen && socket.may_send() {
+            if flow.upstream_eof_seen && flow.pending_to_socket.is_empty() && socket.may_send() {
                 // FIN toward the app once our tx buffer has drained (smoltcp
                 // queues the FIN behind buffered data). Gated on may_send so
                 // it fires exactly once per flow.
@@ -349,7 +485,7 @@ impl NetstackCore {
             }
 
             // e) Move app data from the smoltcp rx buffer toward upstream.
-            while socket.can_recv() && flow.pending_to_upstream.len() < 64 {
+            while socket.can_recv() && flow.pending_to_upstream.len() < PENDING_CHUNK_LIMIT {
                 let mut buf = [0u8; 16384];
                 match socket.recv_slice(&mut buf) {
                     Ok(0) => break,
@@ -364,20 +500,23 @@ impl NetstackCore {
                 }
             }
             if let Some(up_tx) = flow.up_tx.as_mut() {
-                while let Some(chunk) = flow.pending_to_upstream.front() {
-                    match up_tx.try_send(UpstreamMsg::Data(chunk.clone())) {
-                        Ok(()) => {
-                            flow.pending_to_upstream.pop_front();
+                while let Some(chunk) = flow.pending_to_upstream.pop_front() {
+                    match up_tx.try_send(UpstreamMsg::Data(chunk)) {
+                        Ok(()) => {}
+                        Err(mpsc::error::TrySendError::Full(UpstreamMsg::Data(chunk))) => {
+                            flow.pending_to_upstream.push_front(chunk);
+                            break;
                         }
-                        Err(mpsc::error::TrySendError::Full(_)) => break,
-                        Err(mpsc::error::TrySendError::Closed(_)) => {
+                        Err(_) => {
+                            socket.abort();
+                            flow.dead = true;
                             flow.up_tx = None;
                             break;
                         }
                     }
                 }
             }
-            if flow.peer_eof_seen {
+            if flow.peer_eof_seen && flow.pending_to_upstream.is_empty() && !socket.can_recv() {
                 // Dropping the sender closes the channel → the pump shuts
                 // the upstream write half (FIN toward the server).
                 flow.up_tx = None;
@@ -442,12 +581,13 @@ impl NetstackCore {
                 }
             }
         }
-        let Some(flow) = self.udp_flows.get(&key) else {
+        let Some(flow) = self.udp_flows.get_mut(&key) else {
             return;
         };
         let target = key.target();
-        if let Err(error) = flow.socket.send_to(payload, target).await {
-            tracing::warn!(error_kind = ?error.kind(), "UDP relay send failed");
+        match flow.socket.send_to(payload, target).await {
+            Ok(_) => flow.last_active_ms = now_ms,
+            Err(error) => tracing::warn!(error_kind = ?error.kind(), "UDP relay send failed"),
         }
     }
 
@@ -463,10 +603,13 @@ impl NetstackCore {
             let Some(flow) = self.udp_flows.get_mut(&key) else {
                 continue;
             };
-            flow.last_active_ms = now_ms;
-            loop {
+            for _ in 0..UDP_RECEIVE_BUDGET {
                 match flow.socket.try_recv_from(&mut buf) {
                     Ok((n, _from)) => {
+                        flow.last_active_ms = now_ms;
+                        if n > TUN_MTU.saturating_sub(28) {
+                            continue;
+                        }
                         // Full-cone style rewrite: the response is rebuilt as
                         // if it came from the ORIGINAL destination so the
                         // app's conntrack accepts it.
@@ -528,6 +671,13 @@ impl NetstackCore {
             .retain(|_, flow| now_ms - flow.last_active_ms <= UDP_IDLE_TIMEOUT_MS);
     }
 
+    async fn shutdown(&mut self) {
+        self.tcp_flows.clear();
+        self.udp_flows.clear();
+        // Cancel and join even pumps blocked on their upstream socket.
+        self.pumps.shutdown().await;
+    }
+
     #[cfg(test)]
     pub(crate) fn tcp_flow_count(&self) -> usize {
         self.tcp_flows.len()
@@ -538,70 +688,67 @@ impl NetstackCore {
 /// core, and writes egress packets back through the writer task.
 pub async fn run_tun_netstack(
     tun_device: Arc<TunDevice>,
-    tx_bytes: Arc<AtomicU64>,
-    rx_bytes: Arc<AtomicU64>,
-    tx_packets: Arc<AtomicU64>,
-    rx_packets: Arc<AtomicU64>,
+    stats: Arc<crate::EngineStats>,
     is_running: Arc<AtomicBool>,
     outbound: TcpOutbound,
+    mut shutdown_rx: tokio::sync::oneshot::Receiver<()>,
 ) {
     tracing::info!(outbound = %outbound.describe(), "netstack loop starting");
 
     // Writer task: sends proxy responses back into the TUN fd. This is the
     // return path — previously nothing ever fed it, so responses were lost.
     let (egress_tx, mut egress_rx) = mpsc::channel::<Vec<u8>>(EGRESS_CHANNEL_CAPACITY);
-    {
-        let tun_writer = tun_device.clone();
-        let is_running_writer = is_running.clone();
-        let rx_bytes_counter = rx_bytes.clone();
-        let rx_packets_counter = rx_packets.clone();
-        tokio::spawn(async move {
-            while is_running_writer.load(Ordering::Relaxed) {
-                match egress_rx.recv().await {
-                    Some(packet) => {
-                        if let Ok(n) = tun_writer.write_packet(&packet).await {
-                            rx_bytes_counter.fetch_add(n as u64, Ordering::Relaxed);
-                            rx_packets_counter.fetch_add(1, Ordering::Relaxed);
-                        }
-                    }
-                    None => break,
+    // Both futures belong to the session. Dropping the session cancels the
+    // pending read and write rather than leaving a detached descriptor owner.
+    let writer = async {
+        while let Some(packet) = egress_rx.recv().await {
+            match tun_device.write_packet(&packet).await {
+                Ok(n) => {
+                    stats.rx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                    stats.rx_packets.fetch_add(1, Ordering::Relaxed);
+                }
+                Err(error) => {
+                    tracing::warn!(error_kind = ?error.kind(), "TUN device write error");
+                    break;
                 }
             }
-            tracing::info!("netstack writer task exited");
-        });
-    }
-
-    // Reader + core loop.
+        }
+    };
     let mut core = NetstackCore::new(outbound, egress_tx);
-    let mut buf = vec![0u8; 65535];
-    let mut ticker = tokio::time::interval(Duration::from_millis(TICK_MS as u64));
-    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let reader = async {
+        // Reader borrows the core; it stays available to join pumps on exit.
+        let mut buf = vec![0u8; 65535];
+        let mut ticker = tokio::time::interval(Duration::from_millis(TICK_MS as u64));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
-    while is_running.load(Ordering::Relaxed) {
-        tokio::select! {
-            _ = ticker.tick() => {
-                core.tick().await;
-            }
-            read = tun_device.read_packet(&mut buf) => {
-                match read {
-                    Ok(n) if n > 0 => {
-                        tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
-                        tx_packets.fetch_add(1, Ordering::Relaxed);
-                        core.ingest(buf[..n].to_vec()).await;
-                        core.tick().await;
-                    }
-                    Ok(_) => {
-                        // Zero-length read: spurious wakeup, keep servicing.
-                        core.tick().await;
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = %error, "TUN device read error");
-                        break;
+        while is_running.load(Ordering::Relaxed) {
+            tokio::select! {
+                _ = ticker.tick() => {
+                    core.tick().await;
+                }
+                read = tun_device.read_packet(&mut buf) => {
+                    match read {
+                        Ok(n) if n > 0 => {
+                            stats.tx_bytes.fetch_add(n as u64, Ordering::Relaxed);
+                            stats.tx_packets.fetch_add(1, Ordering::Relaxed);
+                            core.ingest(buf[..n].to_vec()).await;
+                            core.tick().await;
+                        }
+                        Ok(_) => break,
+                        Err(error) => {
+                            tracing::warn!(error = %error, "TUN device read error");
+                            break;
+                        }
                     }
                 }
             }
         }
+    };
+    tokio::select! {
+        _ = writer => {},
+        _ = reader => {},
+        _ = &mut shutdown_rx => {},
     }
-
+    core.shutdown().await;
     tracing::info!("netstack loop exited");
 }

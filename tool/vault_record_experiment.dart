@@ -13,7 +13,7 @@ class VaultRecordExperiment {
   static const _overhead = 4 + _nonceLength + _tagLength;
   static const maxRecordBytes = 8 * 1024 * 1024;
   static const _boxes = {'configs', 'sources', 'test_results'};
-  static const _metadataBoxes = {'manifest', 'commit'};
+  static const _metadataBoxes = {'manifest', 'commit', 'inventory'};
   final _cipher = AesGcm.with256bits();
 
   List<int> _context(String box, String recordKey) {

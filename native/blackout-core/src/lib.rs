@@ -31,6 +31,7 @@ pub struct BlackoutEngine {
     pub is_running: Arc<AtomicBool>,
     pub stats: Arc<EngineStats>,
     pub shutdown_tx: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    pub(crate) worker: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
 impl BlackoutEngine {
@@ -39,6 +40,7 @@ impl BlackoutEngine {
             is_running: Arc::new(AtomicBool::new(false)),
             stats: Arc::new(EngineStats::default()),
             shutdown_tx: Arc::new(Mutex::new(None)),
+            worker: Mutex::new(None),
         }
     }
 

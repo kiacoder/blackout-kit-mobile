@@ -13,6 +13,7 @@ import '../controllers/config_controller.dart';
 import '../controllers/connection_controller.dart';
 import '../controllers/settings_controller.dart';
 import '../models/dns_provider.dart';
+import '../models/vpn_session_options.dart';
 import '../services/dns_exit_advisor.dart';
 import 'guide_screen.dart';
 import '../services/localization_service.dart';
@@ -999,23 +1000,30 @@ class _SettingsScreenState extends State<SettingsScreen> {
   /// Validates and stores a hand-typed resolver.
   ///
   /// Goes through [DNSLeakPreventionService] when it is registered, because
-  /// that is where the "is this address usable inside this tunnel" rule
-  /// lives (IPv4 literal, reachable on the v4-only interface). Calling the
-  /// settings controller directly — as this dialog used to — stored whatever
-  /// was typed, including `http://x` and IPv6 addresses that could never
-  /// answer, and the user only found out at connect time.
+  /// that is where address admission lives. IPv6 is permitted only when
+  /// the packaged direct Mihomo runtime supports it; session admission
+  /// still checks the selected engine on every connection.
   Future<bool> _applyCustomDns(String value) async {
     final trimmed = value.trim();
     if (trimmed.isEmpty) return false;
 
-    if (!Get.isRegistered<DNSLeakPreventionService>()) {
-      _settingsController.setCustomDnsServer(trimmed);
-      return true;
+    final availability = Get.isRegistered<VPNService>()
+        ? await Get.find<VPNService>().getEngineInfo()
+        : const EngineAvailability.unknown();
+    if (!mounted) return false;
+    final allowIpv6Dns = availability.mihomoDirectIpv6Available;
+    var problem = VpnSessionOptions.resolverError(trimmed,
+        allowIpv6Dns: allowIpv6Dns);
+    if (problem == null) {
+      if (Get.isRegistered<DNSLeakPreventionService>()) {
+        final service = Get.find<DNSLeakPreventionService>();
+        await service.setCustomDnsServer(trimmed, allowIpv6Dns: allowIpv6Dns);
+        problem = service.lastError.value;
+      } else {
+        _settingsController.setCustomDnsServer(trimmed);
+      }
     }
-
-    final service = Get.find<DNSLeakPreventionService>();
-    await service.setCustomDnsServer(trimmed);
-    final problem = service.lastError.value;
+    if (!mounted) return false;
     if (problem != null) {
       Get.snackbar(
         'Resolver not applied'.tr,

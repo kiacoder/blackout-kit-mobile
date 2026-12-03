@@ -2,8 +2,9 @@ package com.blackoutkit.vpn
 
 import android.content.Context
 import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Subprocess-based engine runner, for protocols the in-process Xray core
@@ -104,8 +105,7 @@ object EngineRunner {
     @Volatile
     private var tun2socksToken: Int = -1
     private var engineProcess: Process? = null
-    private var monitorThread: Thread? = null
-    private var monitorCancelled = AtomicBoolean(true)
+    private val engineMonitor = OwnedEngineMonitor()
 
     @Volatile
     var onUnexpectedExit: ((String) -> Unit)? = null
@@ -131,6 +131,8 @@ object EngineRunner {
 
     private const val MONITOR_INTERVAL_MS = 100L
     private const val MAX_SOCKS_PORT = 65535
+    private const val DEFAULT_SOCKS_PORT = 10808
+    private const val DIRECT_READY_TIMEOUT_MS = 10_000L
     private const val SOCKS_READY_TIMEOUT_MS = 2000
     private const val MAX_ENGINE_CONFIG_BYTES = 8 * 1024 * 1024
     private const val NATIVE_LOG_WITHHELD = " Native log content is withheld because it may contain credentials."
@@ -140,10 +142,50 @@ object EngineRunner {
         val enginePath: File,
         val tun2socksPath: File,
         val configFile: File,
+        val auth: MihomoLocalAuth?,
     )
 
     private val launcher = LaunchCoordinator()
     private val configOwner = TransientEngineConfig()
+    private var directReadyFile: File? = null
+
+    @Volatile
+    private var directHookTraceFile: File? = null
+
+    @Volatile
+    private var socketProtector: MihomoSocketProtector? = null
+
+    /** Counts successful Android protect calls, never addresses or credentials. */
+    val directProtectedSocketCount: Int
+        get() =
+            if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.successfulRequests() ?: 0 else 0
+
+    fun directProtectionDiagnostics(): String? =
+        if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.diagnosticCounts() else null
+
+    /** Only the separately staged emulator diagnostic build can emit this. */
+    fun directHookTraceDiagnostics(): String? {
+        if (!BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) return null
+        val trace = directHookTraceFile ?: return null
+        return try {
+            if (!isPrivateEnginePath(trace) || !trace.isFile) return null
+            val bytes = trace.inputStream().use { input ->
+                val buffer = ByteArray(257)
+                var size = 0
+                while (size < buffer.size) {
+                    val count = input.read(buffer, size, buffer.size - size)
+                    if (count <= 0) break
+                    size += count
+                }
+                buffer.copyOf(size)
+            }
+            HookTraceSummary.parse(bytes)
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
 
     fun start(
         context: Context,
@@ -160,12 +202,15 @@ object EngineRunner {
         }
         var started = false
         return try {
-            val files = launcher.prepareLaunch(context, protocol, json)
+            val files = launcher.prepareLaunch(context, protocol, json, socksPort)
             if (files == null) {
                 false
             } else {
                 launcher.validateAndLaunch(context, files, tunFd, socksPort).also { started = it }
             }
+        } catch (_: org.json.JSONException) {
+            lastError = "Invalid Mihomo configuration."
+            false
         } catch (_: java.io.IOException) {
             lastError = "Engine launch failed due to an I/O error."
             false
@@ -191,6 +236,7 @@ object EngineRunner {
             context: Context,
             protocol: String,
             json: String,
+            socksPort: Int,
         ): LaunchFiles? {
             val spec = EngineCommands.forProtocol(protocol)
             if (spec == null) {
@@ -213,8 +259,18 @@ object EngineRunner {
                 Log.w(TAG, "Required engine binary missing")
                 null
             } else {
-                val config = configOwner.stage(configDir(context), json)
-                LaunchFiles(spec, engine, bridge, config)
+                val direct = spec == EngineCommands.MIHOMO && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN
+                val auth = if (spec == EngineCommands.MIHOMO && !direct) MihomoLocalAuth.create() else null
+                val runtime =
+                    when {
+                        direct -> directMihomoConfig(json)
+                        auth != null -> secureMihomoConfig(json, socksPort, auth)
+                        else -> json
+                    }
+                val directory = if (direct) directConfigDir(context) else configDir(context)
+                val encoded = if (spec == EngineCommands.MIHOMO) MihomoJsonEncoding.forNative(runtime) else runtime
+                val config = configOwner.stage(directory, encoded)
+                LaunchFiles(spec, engine, bridge, config, auth)
             }
         }
 
@@ -225,10 +281,15 @@ object EngineRunner {
             socksPort: Int,
         ): Boolean {
             val validation = NativeConfigValidator().validate(files.spec, files.enginePath, files.configFile)
-            return if (!validation.valid) {
-                failLaunch(validation.message)
-            } else {
-                launchValidated(context, files, tunFd, socksPort)
+            return when {
+                !validation.valid -> failLaunch(validation.message)
+                files.spec == EngineCommands.MIHOMO && BuildConfig.ENABLE_MIHOMO_DIRECT_TUN ->
+                    launchDirectMihomo(
+                        context,
+                        files,
+                        tunFd,
+                    )
+                else -> launchValidated(context, files, tunFd, socksPort)
             }
         }
 
@@ -247,7 +308,7 @@ object EngineRunner {
                         "tunnel's file descriptor cannot be handed to the engine.",
                 )
             }
-            spawnBridge(files.tun2socksPath, tunFd, socksPort)
+            spawnBridge(files.tun2socksPath, tunFd, socksPort, files.auth)
             val startupError = bridgeStartupError()
             return if (startupError != null) {
                 failLaunch(startupError)
@@ -256,10 +317,55 @@ object EngineRunner {
             }
         }
 
+        // Emulator-only feasibility experiment: the existing native owner
+        // launches one process with the real Android TUN at descriptor 3.
+        // A private per-config marker confirms the native stack started;
+        // external reachability is still established by acceptance tests.
+        private fun launchDirectMihomo(
+            context: Context,
+            files: LaunchFiles,
+            tunFd: Int,
+        ): Boolean {
+            loadNative()
+            if (!nativeLoaded) return failLaunch("Native TUN launcher unavailable")
+            val marker = File(files.configFile.absolutePath + ".tun-ready")
+            check(isPrivateEnginePath(marker) && !marker.exists()) { "Unexpected direct readiness marker" }
+            directReadyFile = marker
+            if (BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) {
+                val trace = File(files.configFile.absolutePath + ".hook-trace")
+                check(isPrivateEnginePath(trace) && !trace.exists()) { "Unexpected hook trace file" }
+                directHookTraceFile = trace
+            }
+            val broker = MihomoSocketProtector(context as android.net.VpnService)
+            socketProtector = broker
+            tun2socksToken =
+                nativeSpawnWithFd(
+                    files.enginePath.absolutePath,
+                    files.spec
+                        .run(files.enginePath, files.configFile)
+                        .drop(1)
+                        .plus(listOf("-blackout-protect", broker.name))
+                        .toTypedArray(),
+                    tunFd,
+                    "/dev/null",
+                )
+            val ready =
+                tun2socksToken > 0 &&
+                    MihomoDirectReadiness.await(marker, DIRECT_READY_TIMEOUT_MS) { !anyChildDied() }
+            return if (!ready) {
+                failLaunch("Inherited TUN startup did not confirm readiness")
+            } else {
+                startMonitor()
+                Log.i(TAG, "Direct Mihomo TUN stack confirmed ready")
+                true
+            }
+        }
+
         private fun spawnBridge(
             tun2socksPath: File,
             tunFd: Int,
             socksPort: Int,
+            auth: MihomoLocalAuth?,
         ) {
             // ProcessBuilder cannot deliver the TUN descriptor; the launcher duplicates it.
             val engineLog = File("/dev/null")
@@ -279,7 +385,7 @@ object EngineRunner {
                         "--device",
                         "fd://$FD_SLOT",
                         "--proxy",
-                        "socks5://127.0.0.1:$socksPort",
+                        auth?.uri(socksPort) ?: "socks5://127.0.0.1:$socksPort",
                         "--mtu",
                         BlackoutVpnService.VPN_MTU.toString(),
                         "--loglevel",
@@ -296,13 +402,14 @@ object EngineRunner {
             }
             // Poll before and after the Process-only startup wait.
             return if (anyChildDied()) {
-                "tun2socks exited during startup (code ${tun2socksExitCode()})." + NATIVE_LOG_WITHHELD
+                "tun2socks exited during startup (code ${nativePollChild(tun2socksToken)})." + NATIVE_LOG_WITHHELD
             } else {
                 val startupError = lifecycle.awaitStartup(listOfNotNull(engineProcess, tun2socksProcess), startupWaitMs)
                 when {
                     startupError != null -> startupError + NATIVE_LOG_WITHHELD
                     anyChildDied() ->
-                        "tun2socks exited during startup (code ${tun2socksExitCode()}). " + NATIVE_LOG_WITHHELD
+                        "tun2socks exited during startup (code ${nativePollChild(tun2socksToken)}). " +
+                            NATIVE_LOG_WITHHELD
                     else -> null
                 }
             }
@@ -321,7 +428,16 @@ object EngineRunner {
                 }
             val ready =
                 readinessPort in 1..MAX_SOCKS_PORT &&
-                    readinessProbe("127.0.0.1", readinessPort, SOCKS_READY_TIMEOUT_MS)
+                    if (files.auth == null) {
+                        readinessProbe("127.0.0.1", readinessPort, SOCKS_READY_TIMEOUT_MS)
+                    } else {
+                        LocalSocksReadiness.awaitAuthenticated(
+                            "127.0.0.1",
+                            readinessPort,
+                            SOCKS_READY_TIMEOUT_MS,
+                            files.auth,
+                        )
+                    }
             if (!ready ||
                 anyChildDied() ||
                 lifecycle.exitedProcess(listOfNotNull(engineProcess, tun2socksProcess)) != null
@@ -341,42 +457,33 @@ object EngineRunner {
         }
 
         private fun startMonitor() {
-            val cancelled = AtomicBoolean(false)
-            monitorCancelled = cancelled
             val children = listOfNotNull(engineProcess, tun2socksProcess)
             val token = tun2socksToken
             val listener = onUnexpectedExit
-            monitorThread =
-                Thread({
-                    while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
-                        val exited = lifecycle.exitedProcess(children)
-                        if (exited != null) {
-                            val reason = "Engine process exited unexpectedly (code ${runCatching {
-                                exited.exitValue()
-                            }.getOrNull() ?: "unknown"})."
-                            if (!cancelled.get()) listener?.invoke(reason)
-                            return@Thread
-                        }
-                        // tun2socks was started through the native launcher, so it
-                        // is not a Process the lifecycle helper can see.
-                        if (nativeLoaded &&
-                            token > 0 &&
-                            nativePollChild(token) != -1
-                        ) {
-                            val reason = "tun2socks exited unexpectedly (code ${nativePollChild(token)})."
-                            if (!cancelled.get()) listener?.invoke(reason)
-                            return@Thread
-                        }
-                        try {
-                            Thread.sleep(MONITOR_INTERVAL_MS)
-                        } catch (_: InterruptedException) {
-                            return@Thread
-                        }
+            engineMonitor.start { cancelled ->
+                while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
+                    val exited = lifecycle.exitedProcess(children)
+                    if (exited != null) {
+                        val reason = "Engine process exited unexpectedly (code ${runCatching {
+                            exited.exitValue()
+                        }.getOrNull() ?: "unknown"})."
+                        if (!cancelled.get()) listener?.invoke(reason)
+                        return@start
                     }
-                }, "blackout-engine-monitor").apply {
-                    isDaemon = true
-                    start()
+                    // Launcher-owned TUN child is not represented by Process.
+                    val nativeStatus = if (nativeLoaded && token > 0) nativePollChild(token) else -1
+                    if (nativeStatus != -1) {
+                        val reason = "Native TUN child exited unexpectedly (code $nativeStatus)."
+                        if (!cancelled.get()) listener?.invoke(reason)
+                        return@start
+                    }
+                    try {
+                        Thread.sleep(MONITOR_INTERVAL_MS)
+                    } catch (_: InterruptedException) {
+                        return@start
+                    }
                 }
+            }
         }
 
         /**
@@ -385,23 +492,13 @@ object EngineRunner {
          */
         private fun anyChildDied(): Boolean =
             nativeLoaded && tun2socksToken > 0 && nativePollChild(tun2socksToken) != -1
-
-        /** Exit code of the launcher-started tun2socks child, reaped if needed. */
-        private fun tun2socksExitCode(): Int =
-            if (nativeLoaded &&
-                tun2socksToken > 0
-            ) {
-                nativePollChild(tun2socksToken)
-            } else {
-                -1
-            }
     }
 
     fun stop() {
-        monitorCancelled.set(true)
-        monitorThread?.interrupt()
-        monitorThread = null
-        var failed = false
+        // Confirm the old monitor has left before reusing process handles.
+        // On timeout still attempt child cleanup, but retain ownership and
+        // refuse to release session resources until the monitor is drained.
+        var failed = !engineMonitor.stop()
         try {
             lifecycle.stop(listOfNotNull(tun2socksProcess, engineProcess))
             if (listOfNotNull(tun2socksProcess, engineProcess).any(ProcessCompat::isAlive)) {
@@ -438,11 +535,99 @@ object EngineRunner {
         }
         if (failed) {
             // Retain unresolved process/token handles for the next cleanup attempt.
-            lastError = "Native child cleanup did not complete within its deadline."
+            lastError = "Native child or monitor cleanup did not complete within its deadline."
             throw IllegalStateException(lastError)
+        }
+        socketProtector?.stop()
+        socketProtector = null
+        directReadyFile?.let { marker ->
+            check(isPrivateEnginePath(marker) && (!marker.exists() || (marker.isFile && marker.delete()))) {
+                "Direct readiness marker cleanup failed"
+            }
+            directReadyFile = null
+        }
+        directHookTraceFile?.let { trace ->
+            check(isPrivateEnginePath(trace) && (!trace.exists() || (trace.isFile && trace.delete()))) {
+                "Direct hook trace cleanup failed"
+            }
+            directHookTraceFile = null
         }
         configOwner.release()
     }
+
+    // The native launch boundary owns these fields, regardless of the source
+    // profile or any caller bypassing Dart's runtime normalization.
+    private fun secureMihomoConfig(
+        json: String,
+        port: Int,
+        auth: MihomoLocalAuth,
+    ): String {
+        require(port in 1..MAX_SOCKS_PORT)
+        val doc = JSONObject(json)
+        for (key in listOf(
+            "listeners",
+            "ss-config",
+            "vmess-config",
+            "tuic-server",
+            "tunnels",
+            "script",
+            "external-controller",
+            "external-controller-tls",
+            "external-controller-unix",
+            "external-controller-pipe",
+            "external-ui",
+            "external-ui-url",
+            "interface-name",
+            "routing-mark",
+            "skip-auth-prefixes",
+            "lan-allowed-ips",
+            "lan-disallowed-ips",
+        )) {
+            doc.remove(key)
+        }
+        for (key in listOf("port", "mixed-port", "redir-port", "tproxy-port")) doc.put(key, 0)
+        doc.put("socks-port", port)
+        doc.put("allow-lan", false)
+        doc.put("bind-address", "127.0.0.1")
+        doc.put("authentication", JSONArray().put(auth.entry()))
+        doc.put("tun", JSONObject().put("enable", false))
+        doc.optJSONObject("dns")?.remove("listen")
+        return doc.toString()
+    }
+
+    private fun directMihomoConfig(json: String): String {
+        // Reuse reviewed normalization; remove all SOCKS/listener credentials
+        // because this mode owns the TUN directly. No externally exposed API.
+        val doc = JSONObject(secureMihomoConfig(json, DEFAULT_SOCKS_PORT, MihomoLocalAuth.create()))
+        doc.put("socks-port", 0)
+        doc.put("authentication", JSONArray())
+        doc.put("ipv6", true)
+        doc.optJSONObject("dns")?.put("fake-ip-range", "198.18.0.1/16")
+        doc.put(
+            "tun",
+            JSONObject()
+                .put("enable", true)
+                .put("file-descriptor", FD_SLOT)
+                .put("stack", "gvisor")
+                .put("mtu", BlackoutVpnService.VPN_MTU)
+                .put("auto-route", false)
+                .put("auto-redirect", false)
+                .put("auto-detect-interface", false)
+                .put("dns-hijack", JSONArray())
+                .put(
+                    "inet6-address",
+                    JSONArray().put("${MihomoRoutePolicy.DIRECT_IPV6_ADDRESS}/${MihomoRoutePolicy.DIRECT_IPV6_PREFIX}"),
+                ),
+        )
+        return doc.toString()
+    }
+
+    // start() has completed stop() before entering this path. Do not share
+    // this directory with probes or independent configuration checkers.
+    private fun directConfigDir(context: Context): File =
+        privateEngineDirectory(File(context.noBackupFilesDir, "direct-mihomo")).apply {
+            removeDirectMihomoSessions(this)
+        }
 
     /** Directory the engine reads its config from; the probe writes here too. */
     internal fun configDirectory(context: Context): File = configDir(context)

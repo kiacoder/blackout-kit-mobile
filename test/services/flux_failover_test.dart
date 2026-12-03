@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:flutter_test/flutter_test.dart';
+import 'package:hive/hive.dart';
 import 'package:blackout_kit_mobile/controllers/settings_controller.dart';
 import 'package:blackout_kit_mobile/models/config.dart';
 
@@ -40,8 +43,16 @@ AllowedIPs = 0.0.0.0/0
       expect(awg.h4, 888888);
     });
 
-    test('SettingsController defaults for FLUX are sane and configurable', () {
+    test('SettingsController defaults for FLUX are sane and configurable', () async {
+      final directory = await Directory.systemTemp.createTemp('bk_flux_settings');
+      Hive.init(directory.path);
       final controller = SettingsController();
+      addTearDown(() async {
+        await controller.drainPendingSaves();
+        await Hive.close();
+        await directory.delete(recursive: true);
+      });
+      await controller.initialize();
       expect(controller.fluxEnabled.value, isTrue);
       expect(controller.fluxConcurrency.value, 3);
       expect(controller.fluxProbeTarget.value, 'http://cp.cloudflare.com/generate_204');

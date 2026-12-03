@@ -20,6 +20,8 @@
 /// to flip afterwards.
 library;
 
+import 'dart:io';
+
 /// Immutable set of builder-time decisions for one VPN session.
 class VpnSessionOptions {
   /// Apps that go **through** the tunnel. Non-empty means whitelist mode:
@@ -70,7 +72,9 @@ class VpnSessionOptions {
       allowedApps.isNotEmpty ? allowedApps : disallowedApps;
 
   /// Human-readable problem with this configuration, or null when it is sane.
-  String? get validationError {
+  String? get validationError => validationErrorFor();
+
+  String? validationErrorFor({bool allowIpv6Dns = false}) {
     if (allowedApps.length > maxAppsPerList) {
       return 'Too many apps in the tunnel list '
           '(${allowedApps.length} > $maxAppsPerList). Android will refuse to '
@@ -84,18 +88,30 @@ class VpnSessionOptions {
       return 'At least one DNS server is required.';
     }
     for (final server in dnsServers) {
-      if (!_looksLikeIp(server)) {
-        return '"$server" is not an IP address. Android only accepts literal '
-            'IPs for addDnsServer().';
-      }
-      if (!isTunnelDns(server)) {
-        return '"$server" is an IPv6 resolver, but this tunnel has no IPv6 '
-            'address: IPv6 is routed into the interface and black-holed on '
-            'purpose, so a v6 resolver can never answer. Pick an IPv4 '
-            'resolver.';
-      }
+      final problem = resolverError(server, allowIpv6Dns: allowIpv6Dns);
+      if (problem != null) return problem;
     }
     return null;
+  }
+
+  /// Shared admission for the connection and settings paths.
+  static String? resolverError(String server, {bool allowIpv6Dns = false}) {
+    if (!_looksLikeIp(server)) {
+      return '"$server" is not an IP address. Android only accepts literal '
+          'IPs for addDnsServer().';
+    }
+    if (!server.contains(':')) {
+      return isTunnelDns(server)
+          ? null
+          : '"$server" is not a usable unicast IPv4 resolver.';
+    }
+    if (!allowIpv6Dns) {
+      return '"$server" is an IPv6 resolver, but IPv6 is black-holed on '
+          'this engine. Pick an IPv4 resolver or direct Mihomo.';
+    }
+    return isUsableIpv6Dns(server)
+        ? null
+        : '"$server" is not a usable unscoped unicast IPv6 resolver.';
   }
 
   /// True for a resolver this tunnel can actually reach.
@@ -105,8 +121,31 @@ class VpnSessionOptions {
   /// resolver's packets are dropped before they leave the device. Accepting
   /// one produced a tunnel that came up "connected" with every lookup
   /// black-holed — no error, no internet.
-  static bool isTunnelDns(String value) =>
-      isIpLiteral(value) && !value.trim().contains(':');
+  static bool isTunnelDns(String value) {
+    if (value.contains(':') || !isIpLiteral(value)) return false;
+    final octets = value.split('.').map(int.parse).toList();
+    // Reject ambiguous leading-zero spellings and non-unicast destinations.
+    if (octets.join('.') != value) return false;
+    return octets[0] != 0 &&
+        octets[0] != 127 &&
+        !(octets[0] == 169 && octets[1] == 254) &&
+        octets[0] < 224;
+  }
+
+  /// Native direct-TUN policy: reject scoped, local and multicast addresses.
+  static bool isUsableIpv6Dns(String value) {
+    if (value.contains('%') || !_isIpv6Literal(value)) return false;
+    final ip = InternetAddress.tryParse(value);
+    if (ip == null || ip.type != InternetAddressType.IPv6) return false;
+    final bytes = ip.rawAddress;
+    // Java InetAddress interprets mapped IPv6 as IPv4; never let that
+    // spelling bypass the selected address-family policy.
+    final mapped = bytes.take(10).every((byte) => byte == 0) &&
+        bytes[10] == 0xff && bytes[11] == 0xff;
+    return !mapped &&
+        !ip.isLoopback && !ip.isLinkLocal && !ip.isMulticast &&
+        bytes.any((byte) => byte != 0);
+  }
 
   /// Test hook for the DNS-address validator.
   static bool looksLikeIpForTest(String value) => isIpLiteral(value);

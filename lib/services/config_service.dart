@@ -7,6 +7,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'openvpn_credentials.dart';
 
 import 'package:hive/hive.dart';
 import 'package:hive_flutter/hive_flutter.dart';
@@ -15,6 +17,14 @@ import '../models/config.dart';
 import '../models/config_source.dart';
 import '../models/test_result.dart';
 import 'secure_vault.dart';
+
+/// One pass over stored config records, including library filter metadata.
+class ConfigLibrarySnapshot {
+  final configs = <Config>[];
+  final sourceByHash = <String, String>{};
+  final sourcesByHash = <String, Set<String>>{};
+  final savedAtByHash = <String, DateTime>{};
+}
 
 class ConfigService {
   static const String _configBoxName = 'configs';
@@ -156,6 +166,22 @@ class ConfigService {
     }
   }
 
+  /// Batch only results for existing profiles, serialized with config deletes.
+  /// The boolean allows the caller to retain failed writes for retry.
+  Future<bool> saveLibraryTestResults(Iterable<TestResult> results) {
+    final snapshot = {for (final result in results) result.configHash: result.toJson()};
+    return _mutateConfigs(() async {
+      try {
+        snapshot.removeWhere((hash, _) => !_configBox.containsKey('config_$hash'));
+        if (snapshot.isNotEmpty) await _resultBox.putAll(snapshot);
+        return true;
+      } catch (_) {
+        _log.e('Error saving test result batch');
+        return false;
+      }
+    });
+  }
+
   /// Load every stored measurement.
   Map<String, TestResult> loadTestResults() {
     try {
@@ -262,6 +288,70 @@ class ConfigService {
     return next;
   }
 
+  // Attach credentials only to an existing encrypted profile record. No
+  // separate orphanable secret index, and nothing in Config or exported URI.
+  bool canRememberOpenVpn(OpenVpnConfig config) =>
+      _vaultActive && !_vaultLocked &&
+      _configBox.get('config_${config.getHash()}')?['protocol'] == 'openvpn';
+
+  OpenVpnCredentials? readOpenVpnLogin(OpenVpnConfig config) {
+    if (!canRememberOpenVpn(config)) return null;
+    final record = _configBox.get('config_${config.getHash()}');
+    final login = record?['openVpnLogin'];
+    if (login is! Map || login['username'] is! String || login['password'] is! String) {
+      return null;
+    }
+    final credentials = OpenVpnCredentials(login['username'] as String,
+        login['password'] as String, remember: true);
+    if (credentials.valid) return credentials;
+    credentials.clear();
+    return null;
+  }
+
+  Future<void> updateOpenVpnLogin(OpenVpnConfig config, OpenVpnCredentials credentials) async {
+    // Validate and capture the same immutable login snapshot before queuing.
+    // Later mutations of the caller's byte buffers cannot change admission.
+    // Key-password admission belongs to the connection, not login storage.
+    if (credentials.remember && !credentials.validLogin) {
+      throw StateError('Invalid saved login');
+    }
+    final login = credentials.remember
+        ? {'username': utf8.decode(credentials.username),
+           'password': utf8.decode(credentials.password)}
+        : null;
+    return _mutateConfigs(() async {
+      if (!canRememberOpenVpn(config)) {
+        if (login != null) throw StateError('Encrypted profile unavailable');
+        return;
+      }
+      final key = 'config_${config.getHash()}';
+      final next = Map<dynamic, dynamic>.of(_configBox.get(key)!);
+      if (login == null) {
+        next.remove('openVpnLogin');
+      } else {
+        next['openVpnLogin'] = login;
+      }
+      await _configBox.put(key, next);
+      await _configBox.flush();
+    });
+  }
+
+  /// A duplicate from an existing owner does not need a record copy or set.
+  /// Validate the stored owner list before returning, even on a no-op.
+  Map<String, dynamic>? _withSourceOwner(Map existing, String sourceId) {
+    final primary = existing['sourceId'];
+    final owners = (existing['sourceIds'] as List?)?.cast<String>() ?? const <String>[];
+    var alreadyOwned = primary == sourceId;
+    for (final owner in owners) {
+      if (owner == sourceId) alreadyOwned = true;
+    }
+    if (alreadyOwned) return null;
+    final ids = <String>{if (primary is String) primary, ...owners, sourceId};
+    return Map<String, dynamic>.from(existing)
+      ..['sourceIds'] = ids.toList()
+      ..['sourceId'] = sourceId;
+  }
+
   Future<bool> saveConfig(Config config, {String? sourceId}) =>
       _mutateConfigs(() => _saveConfig(config, sourceId: sourceId));
 
@@ -279,15 +369,8 @@ class ConfigService {
           final key = 'config_$hash';
           final existing = _configBox.get(key);
           if (existing is Map) {
-            final ids = <String>{
-              if (existing['sourceId'] is String) existing['sourceId'] as String,
-              ...((existing['sourceIds'] as List?)?.cast<String>() ?? const []),
-            };
-            if (ids.add(sourceId)) {
-              await _configBox.put(key, Map<String, dynamic>.from(existing)
-                ..['sourceIds'] = ids.toList()
-                ..['sourceId'] = sourceId);
-            }
+            final next = _withSourceOwner(existing, sourceId);
+            if (next != null) await _configBox.put(key, next);
           }
         }
         _log.w('Duplicate config detected');
@@ -306,8 +389,9 @@ class ConfigService {
       );
 
       // Update dedup tracker
-      dedup[hash] = DateTime.now().toIso8601String();
-      await _configBox.put(_dedupKey, dedup);
+      final nextDedup = Map<dynamic, dynamic>.of(dedup);
+      nextDedup[hash] = DateTime.now().toIso8601String();
+      await _configBox.put(_dedupKey, nextDedup);
 
       _log.i('Saved config');
       return true;
@@ -330,7 +414,9 @@ class ConfigService {
     List<Config> configs, {
     String? sourceId,
   }) async {
-    final dedup = Map<dynamic, dynamic>.of(_configBox.get(_dedupKey) ?? {});
+    // Read the existing index without copying it until a new identity
+    // actually needs to be inserted. Never mutate the stored map in place.
+    var dedup = _configBox.get(_dedupKey) ?? const <dynamic, dynamic>{};
     final batch = <String, Map<String, dynamic>>{};
     var newCount = 0;
 
@@ -344,26 +430,19 @@ class ConfigService {
         // counters honest instead of showing a permanent 0.
         if (sourceId != null) {
           final key = 'config_$hash';
+          // An already staged record has this batch's owner. Do not copy
+          // it again for repeated identities within the same feed.
+          if (batch.containsKey(key)) continue;
           final existing = _configBox.get(key);
           if (existing is Map) {
-            final next = Map<String, dynamic>.from(existing);
-            final ids = <String>{
-              if (existing['sourceId'] is String) existing['sourceId'] as String,
-              ...((existing['sourceIds'] as List?)?.cast<String>() ?? const []),
-            };
-            if (ids.add(sourceId)) {
-              // Keep sourceId as the newest owner for display purposes, and
-              // record the full set so disabling one repository no longer
-              // hides a config another repository also provides.
-              next['sourceIds'] = ids.toList();
-              next['sourceId'] = sourceId;
-              batch[key] = next;
-            }
+            final next = _withSourceOwner(existing, sourceId);
+            if (next != null) batch[key] = next;
           }
         }
         continue;
       }
       if (!config.validate()) continue;
+      if (newCount == 0) dedup = Map<dynamic, dynamic>.of(dedup);
       dedup[hash] = DateTime.now().toIso8601String();
       batch['config_$hash'] = _configToMap(config, sourceId: sourceId);
       newCount++;
@@ -372,9 +451,49 @@ class ConfigService {
     if (batch.isEmpty) return 0;
 
     await _configBox.putAll(batch);
-    await _configBox.put(_dedupKey, dedup);
+    // Source-only attribution updates change records, not identity membership.
+    if (newCount > 0) await _configBox.put(_dedupKey, dedup);
     _log.i('Saved ${batch.length}/${configs.length} configs');
     return newCount;
+  }
+
+  /// Read each library record once instead of four independent passes.
+  /// Malformed source ownership is not treated as an unrestricted manual
+  /// profile. Leave that record on disk and omit it from the visible snapshot.
+  ConfigLibrarySnapshot loadLibrarySnapshot() {
+    final snapshot = ConfigLibrarySnapshot();
+    for (final key in _configBox.keys) {
+      if (key is! String || !key.startsWith('config_')) continue;
+      final data = _configBox.get(key);
+      if (data == null) continue;
+      final source = data['sourceId'];
+      final sources = data['sourceIds'];
+      if ((source != null && source is! String) ||
+          (sources != null &&
+              (sources is! List || sources.any((id) => id is! String)))) {
+        _log.w('Skipping config with unreadable source ownership');
+        continue;
+      }
+      final config = _configFromMap(data);
+      if (config == null) continue;
+      final hash = key.substring('config_'.length);
+      // Filter metadata must refer to the same identity the UI will use.
+      if (config.getHash() != hash) {
+        _log.w('Skipping config with inconsistent identity');
+        continue;
+      }
+      final ids = <String>{
+        if (source is String && source.isNotEmpty) source,
+        if (sources is List) ...sources.cast<String>().where((id) => id.isNotEmpty),
+      };
+      snapshot.configs.add(config);
+      if (source is String && source.isNotEmpty) snapshot.sourceByHash[hash] = source;
+      if (ids.isNotEmpty) snapshot.sourcesByHash[hash] = ids;
+      final raw = data['savedAt'];
+      final date = raw is String ? DateTime.tryParse(raw) : null;
+      if (date != null) snapshot.savedAtByHash[hash] = date;
+    }
+    return snapshot;
   }
 
   /// Get all stored configs

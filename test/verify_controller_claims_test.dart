@@ -8,6 +8,7 @@ import 'dart:io';
 import 'dart:async';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState;
 import 'package:get/get.dart';
 import 'package:hive/hive.dart';
 
@@ -373,6 +374,72 @@ void main() {
       expect(vpn.connectCalls, 3);
     });
 
+    test('native recovery is not a terminal failure and can be cancelled', () async {
+      final vpn = _RecordingVpnService();
+      final controller = _controller(vpn);
+      controller.debugSetConnectedForTest(vless('fixture.example.com', 'Fixture'));
+      controller.debugHandleNativeStatusForTest('reconnecting', null);
+      expect(controller.nativeRecovering.value, isTrue);
+      expect(controller.isConnected, isFalse);
+      expect(controller.state.value, ConnectionState.connecting);
+      expect(controller.recoveryAvailable.value, isFalse);
+      expect(await controller.disconnect(), isTrue);
+      expect(controller.nativeRecovering.value, isFalse);
+      expect(controller.state.value, ConnectionState.idle);
+    });
+
+    test('terminal recovery failure clears the recovery marker', () {
+      final controller = _controller(_RecordingVpnService());
+      controller.debugSetConnectedForTest(vless('fixture.example.com', 'Fixture'));
+      controller.debugHandleNativeStatusForTest('reconnecting', null);
+      controller.debugHandleNativeStatusForTest('blocked', 'fixture stopped');
+      expect(controller.nativeRecovering.value, isFalse);
+      expect(controller.state.value, ConnectionState.error);
+      expect(controller.recoveryAvailable.value, isTrue);
+    });
+
+    test('reattached UI recognizes retained tunnel without connected claim', () async {
+      final vpn = _RecordingVpnService()..heldTunnel = true;
+      final controller = _controller(vpn);
+      await controller.reconcileWithNativeService();
+      expect(controller.nativeTunnelHeld.value, isTrue);
+      expect(controller.isConnected, isFalse);
+      expect(controller.state.value, ConnectionState.error);
+      expect(vpn.connectCalls, 0);
+      expect(await controller.disconnect(), isTrue);
+      expect(controller.nativeTunnelHeld.value, isFalse);
+      expect(controller.recoveryAvailable.value, isFalse);
+      expect(vpn.disconnectCalls, 1);
+    });
+
+    test('failed explicit release preserves the retained tunnel marker', () async {
+      final vpn = _RecordingVpnService()
+        ..heldTunnel = true
+        ..disconnectSucceeds = false;
+      final controller = _controller(vpn);
+      await controller.reconcileWithNativeService();
+      expect(await controller.disconnect(), isFalse);
+      expect(controller.nativeTunnelHeld.value, isTrue);
+      expect(controller.isConnected, isFalse);
+      vpn.disconnectSucceeds = true;
+      expect(await controller.disconnect(), isTrue);
+      expect(controller.nativeTunnelHeld.value, isFalse);
+    });
+
+    test('pending cleanup never claims a held or connected tunnel', () async {
+      final vpn = _RecordingVpnService();
+      final controller = _controller(vpn);
+      controller.debugSetConnectedForTest(vless('fixture.example.com', 'Fixture'));
+      controller.debugHandleNativeStatusForTest('blocked', 'fixture stopped');
+      controller.debugHandleNativeStatusForTest('cleanup_pending', 'fixture stop timed out');
+      expect(controller.nativeCleanupPending.value, isTrue);
+      expect(controller.nativeTunnelHeld.value, isFalse);
+      expect(controller.isConnected, isFalse);
+      expect(controller.recoveryAvailable.value, isFalse);
+      expect(await controller.disconnect(), isTrue);
+      expect(controller.nativeCleanupPending.value, isFalse);
+    });
+
     test('native candidate rejection does not request recovery and tries next',
         () async {
       final vpn = _RecordingVpnService();
@@ -502,6 +569,66 @@ Endpoint = 127.0.0.1:9
       expect(await controller.connectFastest([vless('dead.example.com', 'Dead')]), isFalse);
       expect(vpn.disconnectCalls, 1);
       expect(controller.isConnected, isFalse);
+    });
+
+    test('background and disabled interval suppress automatic liveness probes', () async {
+      final vpn = _RecordingVpnService();
+      final settings = Get.find<SettingsController>();
+      settings.siteCheckEnabled.value = true;
+      settings.autoTestIntervalMinutes.value = 0;
+      final checker = _DelayedSiteCheck(vpn, settings);
+      final controller = _controller(vpn, siteCheckService: checker);
+      addTearDown(controller.onClose);
+      controller.debugSetConnectedForTest(vless('active.example.com', 'Active'));
+      controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+      await controller.debugVerifyTunnelAliveForTest();
+      expect(checker.started.isCompleted, isFalse);
+      controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.debugLivenessTimerActive, isFalse);
+      expect(checker.started.isCompleted, isFalse);
+      settings.autoTestIntervalMinutes.value = 1;
+      controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+      await checker.started.future;
+      expect(controller.debugLivenessTimerActive, isTrue);
+      controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+      expect(controller.debugLivenessTimerActive, isFalse);
+      checker.pending.complete(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isConnected, isTrue);
+      expect(vpn.disconnectCalls, 0);
+    });
+
+    test('watchdog interval updates immediately and is disposed on close', () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final settings = Get.find<SettingsController>();
+      settings.autoConnect.value = false;
+      settings.autoTestIntervalMinutes.value = 0;
+      final controller = _controller(_RecordingVpnService());
+      controller.onInit();
+      try {
+        controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        settings.autoTestIntervalMinutes.value = 1;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isTrue);
+        settings.autoTestIntervalMinutes.value = 0;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        controller.didChangeAppLifecycleState(AppLifecycleState.paused);
+        settings.autoTestIntervalMinutes.value = 2;
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isFalse);
+        controller.didChangeAppLifecycleState(AppLifecycleState.resumed);
+        await Future<void>.delayed(Duration.zero);
+        expect(controller.debugLivenessTimerActive, isTrue);
+      } finally {
+        controller.onClose();
+      }
+      settings.autoTestIntervalMinutes.value = 3;
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.debugLivenessTimerActive, isFalse);
     });
 
     test('late failed liveness probe cannot disconnect a replacement tunnel', () async {
@@ -714,10 +841,14 @@ ConnectionController _controller(
 class _RecordingVpnService extends VPNService {
   _RecordingVpnService() : super();
   bool nativeTunnel = false;
+  bool heldTunnel = false;
+  bool disconnectSucceeds = true;
 
   @override
   Future<Map<String, dynamic>> getStatus() async => {
     'activeNativeTunnel': nativeTunnel,
+    if (heldTunnel) 'isRunning': false,
+    if (heldTunnel) 'isTunnelHeld': true,
   };
 
   int connectCalls = 0;
@@ -749,7 +880,8 @@ class _RecordingVpnService extends VPNService {
   @override
   Future<bool> disconnect() async {
     disconnectCalls += 1;
-    return true;
+    if (disconnectSucceeds) heldTunnel = false;
+    return disconnectSucceeds;
   }
 
   @override

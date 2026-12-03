@@ -58,6 +58,13 @@ class EngineRepeatabilityTests(unittest.TestCase):
         raw = "\n".join(long).encode()
         res = json.dumps(resources).encode()
         self.assertAlmostEqual(mihomo_run(raw, res, HASH)["tunnel_mbps"], 67.108864)
+        first = mihomo_run(raw, res, HASH)
+        changed_resources = json.dumps(resources, indent=2).encode()
+        reencoded = mihomo_run(("\r\n".join(long) + "\r\n").encode("utf-16"), changed_resources, HASH)
+        self.assertNotEqual(first["input_sha256"]["log"], reencoded["input_sha256"]["log"])
+        self.assertEqual(first["input_sha256"]["validated_samples"], reencoded["input_sha256"]["validated_samples"])
+        with self.assertRaises(ValueError):
+            audit([first, reencoded])
         with self.assertRaises(ValueError):
             mihomo_run("\n".join(lines).encode(), res, HASH)
         with self.assertRaises(ValueError):
@@ -77,3 +84,14 @@ class EngineRepeatabilityTests(unittest.TestCase):
             audit([row, duplicate])
         with self.assertRaises(ValueError):
             audit([row, row])
+
+    def test_strata_bind_known_test_apk_and_isolate_unknown(self):
+        row = openvpn_run(json.dumps(openvpn_fixture()).encode(), HASH)
+        def changed(i, test):
+            return row | {"test_apk_sha256": test, "input_sha256": {"report": str(i)*64}}
+        result = audit([changed(1, "a"*64), changed(2, "b"*64), changed(3, "a"*64)])
+        self.assertEqual(sorted(s["runs"] for s in result["strata"]), [1, 2])
+        self.assertTrue(all(s["exact_instrumentation_identity"] for s in result["strata"]))
+        result = audit([changed(1, None), changed(2, None)])
+        self.assertEqual(len(result["strata"]), 2)
+        self.assertTrue(all(not s["exact_instrumentation_identity"] and s["runs"] == 1 for s in result["strata"]))

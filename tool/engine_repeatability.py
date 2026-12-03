@@ -28,6 +28,11 @@ def pinned(path, digest):
     return raw
 
 
+def sample_digest(samples):
+    """Fingerprint validated numeric samples, independent of source formatting."""
+    return hashlib.sha256(json.dumps(samples, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 def measurement(summary, key):
     direct = summary["direct"][key]
     tunnel = summary["tunnel"][key]
@@ -49,7 +54,8 @@ def mihomo_run(log, resources, engine_hash):
         "active_cpu_percent_one_core": active["median"] if active else None,
         "connected_pss_kib": report["connected_pss_kib"]["median"],
         "input_sha256": {"log": hashlib.sha256(log).hexdigest(),
-                         "resources": hashlib.sha256(resources).hexdigest()},
+                         "resources": hashlib.sha256(resources).hexdigest(),
+                         "validated_samples": sample_digest({mode: row["samples"] for mode, row in report["measurements"].items()})},
     }
 
 
@@ -95,6 +101,7 @@ def openvpn_run(raw, engine_hash):
             **measurement(report["summary"], "median_payload_mbps"),
             "active_cpu_percent_one_core": cpu, "connected_pss_kib": pss,
             "input_sha256": {"report": hashlib.sha256(raw).hexdigest(),
+                             "validated_samples": sample_digest(report["samples"]),
                              "retained_instrumentation": hashlib.sha256(
                                  "\n".join(data["instrumentation_evidence"]).encode()).hexdigest()}}
 
@@ -104,20 +111,25 @@ def audit(runs):
         raise ValueError("Require 2-30 independently retained runs")
     seen = set()
     groups = {}
-    for run in runs:
+    for index, run in enumerate(runs):
         inputs = set(run["input_sha256"].values())
         if inputs & seen:
             raise ValueError("Repeated evidence input")
         seen.update(inputs)
-        key = (run["engine"], run["engine_apk_sha256"], run["sampling_profile"])
+        test_hash = run["test_apk_sha256"]
+        # Unknown instrumentation identity cannot establish an exact stratum.
+        # Keep such runs separate even if other fields happen to match.
+        key = (run["engine"], run["engine_apk_sha256"], run["sampling_profile"],
+               test_hash or "", index if test_hash is None else -1)
         groups.setdefault(key, []).append(run)
     strata = []
-    for (engine, digest, profile), rows in sorted(groups.items()):
+    for (engine, digest, profile, test_hash, _), rows in sorted(groups.items()):
         # Only within exact engine/artifact/profile strata; no pooled median
         # and no claim that separate runs are matched conditions.
         values = [r["tunnel_mbps"] for r in rows]
         strata.append({"engine": engine, "engine_apk_sha256": digest,
-                       "sampling_profile": profile, "runs": len(rows),
+                       "sampling_profile": profile, "test_apk_sha256": test_hash or None,
+                       "exact_instrumentation_identity": bool(test_hash), "runs": len(rows),
                        "observed_tunnel_range_mbps": [min(values), max(values)],
                        "repeatability_established": False})
     return {"status": "revalidated-historical-observations",
@@ -126,6 +138,7 @@ def audit(runs):
             "cross_engine_comparison_accepted": False,
             "limitations": "Different direct paths, guests and sampling overhead; "
                            "no pooling, ranking, causal speedup or repeatability acceptance. "
+                           "Unknown test APK identities are isolated, not matched. "
                            "Outer cleanup and same-run input association require independent evidence."}
 
 

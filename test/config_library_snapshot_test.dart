@@ -314,4 +314,74 @@ void main() {
     }
   });
 
+
+  test('ordering caches ignore unrelated result and date updates', () async {
+    final controller = ConfigController(configService: service,
+        githubService: GitHubService(), testerService: TesterService());
+    await controller.initialize();
+    try {
+      final a = fixture(1), b = fixture(2);
+      controller.allConfigs.value = [b, a];
+      controller.sortBy.value = 'name';
+      final names = controller.getFilteredConfigs();
+      expect(names, [a, b]);
+      controller.visibleConfigLimit.value = 100;
+      controller.recordTestResults([
+        TestResult.success(configHash: a.getHash(), latencyMs: 30),
+        TestResult.success(configHash: b.getHash(), latencyMs: 10),
+      ]);
+      expect(identical(controller.getFilteredConfigs(), names), isTrue);
+      expect(controller.visibleConfigLimit.value, 100);
+      expect(controller.getStats()['working'], 2);
+      expect(controller.getBenchmarkConfigs(), [b, a]);
+      controller.savedAtByHash.value = {
+        a.getHash(): DateTime.utc(2026, 1, 1),
+        b.getHash(): DateTime.utc(2026, 1, 2),
+      };
+      expect(identical(controller.getFilteredConfigs(), names), isTrue);
+      controller.sortBy.value = 'recently_added';
+      final dates = controller.getFilteredConfigs();
+      expect(dates, [b, a]);
+      controller.visibleConfigLimit.value = 100;
+      controller.testResults[a.getHash()] =
+          TestResult.success(configHash: a.getHash(), latencyMs: 1);
+      expect(identical(controller.getFilteredConfigs(), dates), isTrue);
+      expect(controller.visibleConfigLimit.value, 100);
+      controller.savedAtByHash[a.getHash()] = DateTime.utc(2026, 1, 3);
+      expect(controller.getFilteredConfigs(), [a, b]);
+      controller.sortBy.value = 'speed';
+      final speed = controller.getFilteredConfigs();
+      expect(speed, [a, b]);
+      controller.savedAtByHash[b.getHash()] = DateTime.utc(2026, 1, 4);
+      expect(identical(controller.getFilteredConfigs(), speed), isTrue);
+      controller.testResults[b.getHash()] =
+          TestResult.success(configHash: b.getHash(), latencyMs: 0);
+      expect(controller.getFilteredConfigs(), [b, a]);
+      controller.sources.value = [
+        const ConfigSource(id: 's1', name: 'Feed', owner: 'fixture', repo: 'one'),
+      ];
+      controller.sourceIdsByHash[b.getHash()] = {'s1'};
+      controller.sources[0] = controller.sources[0].copyWith(isEnabled: false);
+      expect(controller.getFilteredConfigs(), [a]);
+      expect(await controller.flushTestResults(), isTrue);
+    } finally {
+      controller.onClose();
+    }
+  });
+
+
+  test('uninitialized controller does not reuse an untracked filter cache', () {
+    final controller = ConfigController(configService: service,
+        githubService: GitHubService(), testerService: TesterService());
+    try {
+      final a = fixture(1), b = fixture(2);
+      controller.allConfigs.value = [a];
+      expect(controller.getFilteredConfigs(), [a]);
+      controller.allConfigs.value = [b];
+      expect(controller.getFilteredConfigs(), [b]);
+    } finally {
+      controller.onClose();
+    }
+  });
+
 }

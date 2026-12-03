@@ -92,7 +92,7 @@ void main() {
     final configs = List.generate(1000, fixture);
     await service.saveConfigs(configs, sourceId: 's1');
     await service.saveConfigs(configs.take(100).toList(), sourceId: 's2');
-    await controller.loadConfigs();
+    await controller.initialize();
     controller.sources.value = const [
       ConfigSource(id: 's1', name: 'One', owner: 'a', repo: 'a'),
       ConfigSource(id: 's2', name: 'Two', owner: 'b', repo: 'b'),

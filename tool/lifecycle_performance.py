@@ -266,6 +266,59 @@ def command(*args, timeout=30):
     return completed.stdout
 
 
+def fixture_owner_label(name):
+    if not re.fullmatch(r"blackout-(?:lifecycle|bulk)-[0-9a-f]{32}", name):
+        raise ValueError("Invalid owned fixture name")
+    return "blackout.lab.owner=" + name
+
+
+def remove_uncertain_fixture(run_command, name):
+    """Reconcile a timed-out/failed Docker start without touching other jobs."""
+    label = fixture_owner_label(name)
+
+    def lookup():
+        raw = run_command("docker", "ps", "-a", "--no-trunc",
+                          "--filter", "name=^/" + name + "$", "--filter", "label=" + label,
+                          "--format", "{{.ID}}", timeout=10)
+        ids = raw.splitlines()
+        if len(ids) > 1 or any(not re.fullmatch(r"[0-9a-f]{64}", item) for item in ids):
+            raise ValueError("Ambiguous owned fixture inventory")
+        return ids
+
+    ids = lookup()
+    if ids:
+        # A failed run can leave a created-but-not-running container. Stop
+        # alone would not remove it. Only remove the exact labelled ID.
+        run_command("docker", "rm", "-f", ids[0], timeout=15)
+    if lookup():
+        raise ValueError("Owned fixture cleanup incomplete")
+
+
+MEMORY_FIELDS = ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree")
+
+
+def parse_guest_memory(raw):
+    values = {}
+    for key in MEMORY_FIELDS:
+        lines = [line for line in raw.splitlines() if line.startswith(key + ":")]
+        if len(lines) != 1:
+            raise ValueError("Guest memory inventory unavailable or ambiguous")
+        match = re.fullmatch(re.escape(key) + r":\s+([0-9]{1,12}) kB\s*", lines[0])
+        if not match:
+            raise ValueError("Invalid guest memory value")
+        values[key] = int(match[1])
+    if not 0 < values["MemTotal"] or values["MemAvailable"] > values["MemTotal"] or values["SwapFree"] > values["SwapTotal"]:
+        raise ValueError("Inconsistent guest memory values")
+    return {key + "_kib": value for key, value in values.items()}
+
+
+def guest_memory(adb, serial):
+    try:
+        return parse_guest_memory(command(adb, "-s", serial, "shell", "cat", "/proc/meminfo", timeout=5))
+    except (ValueError, RuntimeError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def publish_report(path, report):
     # Exclusive publication using a same-directory hard link after flushing.
     # A failed write never creates an accepted destination.
@@ -330,6 +383,9 @@ def execute(args):
     cleanup_ok = True
     consent_attempted = False
     started = False
+    launch_attempted = False
+    memory_evidence = getattr(args, "guest_memory_evidence", False)
+    memory_samples = []
     diagnostic = None
     stage = "setup"
     with tempfile.TemporaryDirectory(prefix="bk-lifecycle-") as directory:
@@ -338,7 +394,7 @@ def execute(args):
             consent_attempted = True
             command(adb, "-s", serial, "shell", "cmd", "appops", "set", package, "ACTIVATE_VPN", "allow")
             docker = ["docker", "run", "--pull", "never", "--rm", "-d", "--name", name,
-                      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                      "--label", fixture_owner_label(name), "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
                       "--sysctl", "net.ipv4.ip_forward=0", "--sysctl", "net.ipv6.conf.all.forwarding=0",
                       "-p", "127.0.0.1:11940:11940/tcp", "-v", str(root) + ":/repo:ro"]
             profile = None
@@ -353,6 +409,7 @@ def execute(args):
                            "bash", "/repo/tool/test_openvpn_android_fixture.sh", "cert", "tcp",
                            str(min(7200, args.cycles * 80 + 120))]
                 ready = "SYNTHETIC_ANDROID_FIXTURE_READY"
+            launch_attempted = True
             command(*docker, timeout=60)
             started = True
             for _ in range(100):
@@ -371,6 +428,8 @@ def execute(args):
             for cycles in batches:
                 if args.mode == "cold":
                     force_stop()
+                if memory_evidence:
+                    memory_samples.append({"completed_cycles": len(rows), "before": guest_memory(adb, serial)})
                 invocation = [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
                               "-e", "mode", "lifecycle", "-e", "cycles", str(cycles)]
                 if thread_audit:
@@ -421,6 +480,8 @@ def execute(args):
             if diagnostic is None:
                 diagnostic = {"failure": None, "fixture_counts": None,
                               "previous_completed_batches": len(rows)}
+            if memory_evidence:
+                diagnostic["guest_memory_at_failure"] = guest_memory(adb, serial)
             raise
         finally:
             actions = [force_stop]
@@ -428,6 +489,8 @@ def execute(args):
                 actions.append(lambda: command(adb, "-s", serial, "shell", "cmd", "appops", "set", package, "ACTIVATE_VPN", "default"))
             if started:
                 actions.append(lambda: command("docker", "stop", "-t", "2", name))
+            elif launch_attempted:
+                actions.append(lambda: remove_uncertain_fixture(command, name))
             for action in actions:
                 try:
                     action()
@@ -445,6 +508,8 @@ def execute(args):
                     "diagnostics": diagnostic,
                     "scope": "failed synthetic lifecycle attempt; not acceptance evidence",
                 }
+                if memory_evidence:
+                    failure_report["guest_memory_samples"] = memory_samples
                 try:
                     publish_report(failure_path(args.output), failure_report)
                 except (ValueError, OSError):
@@ -466,6 +531,9 @@ def execute(args):
         if thread_audit:
             report["thread_audit"] = thread_observations
             report["limitations"] += " Thread classes are coarse own-process comm categories, not stack traces; audit observations add overhead outside measured intervals."
+        if memory_evidence:
+            report["guest_memory_samples"] = memory_samples
+            report["limitations"] += " Guest memory observations occur before each instrumentation batch, not inside timed intervals; missing observations are null."
         publish_report(args.output, report)
         print("BLACKOUT_LIFECYCLE_ACCEPTANCE_PASS", flush=True)
 
@@ -479,6 +547,7 @@ def main():
     parser.add_argument("--mode", choices=("cold", "warm"), required=True)
     parser.add_argument("--cycles", type=int, required=True)
     parser.add_argument("--thread-audit", action="store_true")
+    parser.add_argument("--guest-memory-evidence", action="store_true")
     parser.add_argument("--engine-apk-sha256", required=True)
     parser.add_argument("--test-apk-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)

@@ -176,3 +176,34 @@ class OpenVpnBulkReportTests(unittest.TestCase):
             with patch("tool.openvpn_bulk_performance.read") as reader, self.assertRaises(ValueError):
                 execute(args)
             reader.assert_not_called()
+
+    def test_bulk_start_timeout_removes_only_labelled_owned_fixture(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "report.json"
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             adb="adb", engine_apk_sha256="a"*64, test_apk_sha256="b"*64,
+                             output=output)
+            calls = []
+            owned = "d"*64
+            def fake_command(*argv, **kwargs):
+                calls.append(argv)
+                if argv[:2] == ("docker", "run"):
+                    name = argv[argv.index("--name") + 1]
+                    self.assertIn("blackout.lab.owner=" + name, argv)
+                    raise RuntimeError("synthetic start deadline")
+                if argv[:2] == ("docker", "ps"):
+                    return "" if ("docker", "rm", "-f", owned) in calls else owned
+                return ""
+            with (patch("tool.openvpn_bulk_performance.read",
+                        side_effect=["device", "1", "x86_64", "37", "", ""]),
+                  patch("tool.openvpn_bulk_performance.verify_installed_apk"),
+                  patch("tool.openvpn_bulk_performance.verify_package_uid", return_value=10042),
+                  patch("tool.openvpn_bulk_performance.parse_uid_processes", return_value={}),
+                  patch("tool.openvpn_bulk_performance.command", side_effect=fake_command),
+                  self.assertRaisesRegex(RuntimeError, "synthetic start deadline")):
+                execute(args)
+            self.assertFalse(output.exists())
+            report = json.loads(output.with_name(output.name + ".failed.json").read_text(encoding="utf-8"))
+            self.assertTrue(report["cleanup_ok"])
+            self.assertIn(("docker", "rm", "-f", owned), calls)
+            self.assertFalse(any("instrument" in call for call in calls))

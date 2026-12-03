@@ -87,7 +87,9 @@ class ConfigController extends GetxController {
   /// observables change (the config list itself, or the test results that drive
   /// the "speed" ordering).
   int _filterEpoch = 0;
-  (String, String, String, String, int)? _filteredCacheKey;
+  int _resultEpoch = 0;
+  int _savedAtEpoch = 0;
+  (String, String, String, String, int, int)? _filteredCacheKey;
   List<Config> _filteredCache = const [];
 
   int _visibilityEpoch = 0;
@@ -102,6 +104,16 @@ class ConfigController extends GetxController {
   List<Config> _benchmarkCache = const [];
 
   void _invalidateFilterCache() => _filterEpoch++;
+  void _invalidateResults() {
+    _resultEpoch++;
+    _invalidateFilterCache();
+  }
+
+  void _invalidateSavedAt() {
+    _savedAtEpoch++;
+    _invalidateFilterCache();
+  }
+
   void _invalidateVisibility() {
     _visibilityEpoch++;
     // Drop old display text immediately on ownership or library changes.
@@ -164,7 +176,7 @@ class ConfigController extends GetxController {
     if (changed.isEmpty) return;
     _pendingPersist.addAll(changed);
     testResults.addAll(changed);
-    _invalidateFilterCache();
+    _invalidateResults();
     _scheduleResultPersist();
   }
 
@@ -287,7 +299,7 @@ class ConfigController extends GetxController {
     // observables covers every write path — loadConfigs, the testers, deletes —
     // without each of them having to remember to invalidate by hand.
     _filterWorkers.add(ever(allConfigs, (_) => _invalidateVisibility()));
-    _filterWorkers.add(ever(testResults, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(testResults, (_) => _invalidateResults()));
     // visibleConfigs also depends on which sources are enabled, and toggling a
     // source replaces the list without touching allConfigs - so the cached
     // filter result kept showing a disabled repository's configs until some
@@ -296,7 +308,7 @@ class ConfigController extends GetxController {
     _filterWorkers.add(ever(sources, (_) => _onSourcesChanged()));
     _filterWorkers.add(ever(sourceIdByHash, (_) => _invalidateVisibility()));
     _filterWorkers.add(ever(sourceIdsByHash, (_) => _invalidateVisibility()));
-    _filterWorkers.add(ever(savedAtByHash, (_) => _invalidateFilterCache()));
+    _filterWorkers.add(ever(savedAtByHash, (_) => _invalidateSavedAt()));
 
     // Persist measurements so a restart does not wipe the tester back to
     // "Untested" for thousands of servers (and connectFastest back to probing
@@ -619,11 +631,18 @@ class ConfigController extends GetxController {
   /// Memoised: this runs inside an `Obx` build, so it used to re-copy, re-filter
   /// and re-sort the entire list on every rebuild — thousands of entries, on
   /// every tick of `isLoading`, every stored test result, every filter change.
-  /// The result only actually changes when the config list, the test results or
-  /// a filter does, so it is cached against those and invalidated explicitly.
+  /// Visibility and filters always affect the result. Test measurements only
+  /// affect speed ordering, and saved dates only affect recently-added order.
+  /// Before invalidation listeners are installed, do not reuse cached results.
   List<Config> getFilteredConfigs() {
+    final mode = sortBy.value;
+    final orderEpoch = switch (mode) {
+      'speed' => _resultEpoch,
+      'recently_added' => _savedAtEpoch,
+      _ => 0,
+    };
     final key = (filterProtocol.value, filterSource.value,
-        sortBy.value, searchQuery.value.trim().toLowerCase(), _filterEpoch);
+        mode, searchQuery.value.trim().toLowerCase(), _visibilityEpoch, orderEpoch);
     // Cache hits still need the same reactive dependencies as a rebuild.
     allConfigs.length;
     sources.length;
@@ -631,10 +650,10 @@ class ConfigController extends GetxController {
     sourceIdsByHash.length;
     savedAtByHash.length;
     testResults.length;
-    if (key == _filteredCacheKey) return _filteredCache;
+    if (_filterWorkers.isNotEmpty && key == _filteredCacheKey) return _filteredCache;
 
     final filtered = _computeFilteredConfigs();
-    _filteredCacheKey = key;
+    _filteredCacheKey = _filterWorkers.isNotEmpty ? key : null;
     _filteredCache = filtered;
     // A new result set starts at the first page again, otherwise switching
     // filters would leave you scrolled into a window sized for the old list.

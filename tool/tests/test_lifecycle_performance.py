@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit, instrumentation_failure_summary, exit_reason_history
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit, instrumentation_failure_summary, exit_reason_history, parse_guest_memory, remove_uncertain_fixture
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -248,7 +248,8 @@ class LifecyclePerformanceTest(unittest.TestCase):
             output = Path(directory) / "run.json"
             args = Namespace(disposable_emulator=True, serial="emulator-5554",
                              cycles=3, engine="mihomo", mode="cold", adb="adb",
-                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64, output=output)
+                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64, output=output,
+                             guest_memory_evidence=True)
             attempts = 0
             def fake_command(*argv, **kwargs):
                 nonlocal attempts
@@ -257,6 +258,10 @@ class LifecyclePerformanceTest(unittest.TestCase):
                     if attempts == 1:
                         return chr(10).join(fixture(1))
                     return "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0"
+                if "/proc/meminfo" in argv:
+                    if attempts == 1:
+                        raise RuntimeError("memory observation unavailable")
+                    return "MemTotal: 6000000 kB\nMemAvailable: 100000 kB\nSwapTotal: 1000 kB\nSwapFree: 0 kB"
                 if "exit-info" in argv:
                     return "reason=3 (LOW_MEMORY) description=private"
                 if argv[:2] == ("docker", "logs"):
@@ -277,3 +282,79 @@ class LifecyclePerformanceTest(unittest.TestCase):
             self.assertNotIn("summary", report)
             self.assertEqual(report["diagnostics"]["instrumentation"]["kind"], "process-crashed")
             self.assertEqual(report["diagnostics"]["exit_reason_history"], [{"reason": 3, "label": "LOW_MEMORY"}])
+
+            self.assertEqual(len(report["guest_memory_samples"]), 2)
+            self.assertEqual(report["guest_memory_samples"][0]["before"]["MemAvailable_kib"], 100000)
+            self.assertEqual(report["guest_memory_samples"][1], {"completed_cycles": 1, "before": None})
+            self.assertEqual(report["diagnostics"]["guest_memory_at_failure"]["SwapFree_kib"], 0)
+
+    def test_guest_memory_requires_exact_consistent_fields(self):
+        raw = "MemTotal: 6000000 kB\nMemAvailable: 100000 kB\nSwapTotal: 1000 kB\nSwapFree: 0 kB"
+        self.assertEqual(parse_guest_memory(raw)["MemAvailable_kib"], 100000)
+        self.assertEqual(parse_guest_memory(raw)["SwapFree_kib"], 0)
+        for bad in (raw + "\nMemTotal: 1 kB", raw.replace("100000 kB", "7000000 kB"),
+                    raw.replace("SwapFree: 0", "SwapFree: 1001"), raw.replace(" kB", " MB"),
+                    raw.replace("MemAvailable", "Unknown"), raw.replace("6000000", "0")):
+            with self.assertRaises(ValueError):
+                parse_guest_memory(bad)
+
+    def test_uncertain_fixture_cleanup_is_exact_and_bounded(self):
+        from unittest.mock import Mock
+        name = "blackout-lifecycle-" + "a"*32
+        container = "b"*64
+        command = Mock(side_effect=[container + "\n", "", ""])
+        remove_uncertain_fixture(command, name)
+        first = command.call_args_list[0].args
+        self.assertIn("name=^/" + name + "$", first)
+        self.assertIn("label=blackout.lab.owner=" + name, first)
+        self.assertEqual(command.call_args_list[1].args, ("docker", "rm", "-f", container))
+        command = Mock(side_effect=["", ""])
+        remove_uncertain_fixture(command, name)
+        self.assertEqual(command.call_count, 2)
+        for invalid in (container + "\n" + "c"*64, "malformed-id"):
+            command = Mock(return_value=invalid)
+            with self.assertRaises(ValueError):
+                remove_uncertain_fixture(command, name)
+            self.assertEqual(command.call_count, 1)
+        command = Mock(side_effect=[container, "", container])
+        with self.assertRaises(ValueError):
+            remove_uncertain_fixture(command, name)
+        command = Mock()
+        with self.assertRaises(ValueError):
+            remove_uncertain_fixture(command, "unrelated-container")
+        command.assert_not_called()
+
+    def test_launch_timeout_reconciles_owned_fixture_and_preserves_failure(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run.json"
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             cycles=3, engine="mihomo", mode="cold", adb="adb",
+                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64, output=output,
+                             guest_memory_evidence=True)
+            calls = []
+            owned = "c"*64
+            def fake_command(*argv, **kwargs):
+                calls.append(argv)
+                if argv[:2] == ("docker", "run"):
+                    self.assertIn("--label", argv)
+                    raise RuntimeError("synthetic start deadline")
+                if argv[:2] == ("docker", "ps"):
+                    return "" if ("docker", "rm", "-f", owned) in calls else owned
+                if "/proc/meminfo" in argv:
+                    return "MemTotal: 6000000 kB\nMemAvailable: 100000 kB\nSwapTotal: 1000 kB\nSwapFree: 0 kB"
+                return ""
+            with (patch("tool.lifecycle_performance.read", side_effect=["device", "1", "x86_64", "37", "", ""]),
+                  patch("tool.lifecycle_performance.verify_installed_apk"),
+                  patch("tool.lifecycle_performance.verify_package_uid", return_value=10042),
+                  patch("tool.lifecycle_performance.parse_uid_processes", return_value={}),
+                  patch("tool.lifecycle_performance.command", side_effect=fake_command),
+                  self.assertRaisesRegex(RuntimeError, "synthetic start deadline")):
+                execute(args)
+            report = json.loads(failure_path(output).read_text(encoding="utf-8"))
+            self.assertTrue(report["cleanup_ok"])
+            self.assertFalse(output.exists())
+            self.assertEqual(report["guest_memory_samples"], [])
+            self.assertEqual(report["diagnostics"]["guest_memory_at_failure"]["MemAvailable_kib"], 100000)
+            self.assertIn(("docker", "rm", "-f", owned), calls)
+            self.assertFalse(any("instrument" in call for call in calls))

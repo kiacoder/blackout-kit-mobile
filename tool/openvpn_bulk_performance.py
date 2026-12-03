@@ -13,7 +13,8 @@ from pathlib import Path
 
 from tool.device_metrics import (read, verify_installed_apk, verify_package_uid, parse_uid_processes,
                                  sample_uid, device_uptime_ns)
-from tool.lifecycle_performance import command, publish_report, failure_path, failure_diagnostics
+from tool.lifecycle_performance import (command, publish_report, failure_path, failure_diagnostics,
+                                        fixture_owner_label, remove_uncertain_fixture)
 from tool.openvpn_bulk_report import validate, summarize_resources
 
 PACKAGE = "com.blackoutkit.vpn.openvpntest"
@@ -75,14 +76,16 @@ def execute(args):
     root = Path(__file__).resolve().parents[1]
     name = "blackout-bulk-" + uuid.uuid4().hex
     started, consent_attempted, cleanup_ok = False, False, True
+    launch_attempted = False
     failed, stage, raw, fixture = True, "setup", "", None
     with tempfile.TemporaryDirectory(prefix="bk-openvpn-bulk-") as directory:
         try:
             force_stop()
             consent_attempted = True
             command(adb, "-s", serial, "shell", "cmd", "appops", "set", PACKAGE, "ACTIVATE_VPN", "allow")
+            launch_attempted = True
             command("docker", "run", "--pull", "never", "--rm", "-d", "--name", name,
-                    "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_BIND_SERVICE",
+                    "--label", fixture_owner_label(name), "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--cap-add", "NET_BIND_SERVICE",
                     "--device", "/dev/net/tun", "--security-opt", "no-new-privileges",
                     "--sysctl", "net.ipv4.ip_forward=0", "--sysctl", "net.ipv6.conf.all.forwarding=0",
                     "-p", "127.0.0.1:11940:11940/tcp", "-p", "127.0.0.1:11941:41008/tcp",
@@ -139,6 +142,8 @@ def execute(args):
                 actions.append(lambda: command(adb, "-s", serial, "shell", "cmd", "appops", "set", PACKAGE, "ACTIVATE_VPN", "default"))
             if started:
                 actions.append(lambda: command("docker", "stop", "-t", "2", name))
+            elif launch_attempted:
+                actions.append(lambda: remove_uncertain_fixture(command, name))
             for action in actions:
                 try:
                     action()

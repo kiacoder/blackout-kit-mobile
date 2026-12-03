@@ -384,4 +384,54 @@ void main() {
     }
   });
 
+
+  test('measurement caches ignore date updates but follow results and ownership', () async {
+    final controller = ConfigController(configService: service,
+        githubService: GitHubService(), testerService: TesterService());
+    await controller.initialize();
+    try {
+      final a = fixture(1), b = fixture(2), c = fixture(3);
+      controller.allConfigs.value = [a, b, c];
+      controller.sources.value = [
+        const ConfigSource(id: 's1', name: 'Feed', owner: 'fixture', repo: 'one'),
+      ];
+      controller.sourceIdsByHash[a.getHash()] = {'s1'};
+      expect(controller.getTopConfigs(limit: 1), isEmpty);
+      controller.testResults.value = {
+        a.getHash(): TestResult.success(configHash: a.getHash(), latencyMs: 1),
+        b.getHash(): TestResult.success(configHash: b.getHash(), latencyMs: 1),
+        c.getHash(): TestResult.success(configHash: c.getHash()),
+      };
+      final ranked = controller.getBenchmarkConfigs();
+      final stats = controller.getStats();
+      final top = controller.getTopConfigs(limit: 1);
+      expect(top, [a]);
+      top.clear();
+      expect(controller.getTopConfigs(limit: 1), [a]);
+      controller.savedAtByHash[a.getHash()] = DateTime.utc(2026, 12, 3);
+      expect(identical(controller.getBenchmarkConfigs(), ranked), isTrue);
+      expect(identical(controller.getStats(), stats), isTrue);
+      expect(controller.getTopConfigs(limit: 1), [a]);
+      controller.sources[0] = controller.sources[0].copyWith(isEnabled: false);
+      expect(controller.getTopConfigs(limit: 1), [b]);
+      expect(controller.getBenchmarkConfigs(), [b, c]);
+      expect(controller.getStats()['working'], 2);
+      controller.testResults[b.getHash()] =
+          TestResult.failed(configHash: b.getHash(), error: 'synthetic');
+      expect(controller.getTopConfigs(limit: 1), [c]);
+      controller.testResults.clear();
+      expect(controller.getTopConfigs(limit: 1), isEmpty);
+      expect(controller.getStats()['working'], 0);
+      controller.allConfigs.value = [a];
+      controller.sources[0] = controller.sources[0].copyWith(isEnabled: true);
+      controller.recordTestResults([
+        TestResult.success(configHash: a.getHash(), latencyMs: 3),
+      ]);
+      expect(controller.getTopConfigs(limit: 1), [a]);
+      expect(await controller.flushTestResults(), isTrue);
+    } finally {
+      controller.onClose();
+    }
+  });
+
 }

@@ -83,10 +83,8 @@ class ConfigController extends GetxController {
   static const int configPageSize = 50;
   final RxInt visibleConfigLimit = RxInt(configPageSize);
 
-  /// Cache for [getFilteredConfigs]. Bumped whenever the inputs that are not
-  /// observables change (the config list itself, or the test results that drive
-  /// the "speed" ordering).
-  int _filterEpoch = 0;
+  /// Shared revision for measurements and visibility, independent of dates.
+  int _measurementEpoch = 0;
   int _resultEpoch = 0;
   int _savedAtEpoch = 0;
   (String, String, String, String, int, int)? _filteredCacheKey;
@@ -102,24 +100,27 @@ class ConfigController extends GetxController {
   Map<String, dynamic> _statsCache = const {};
   int _cachedBenchmarkEpoch = -1;
   List<Config> _benchmarkCache = const [];
+  int _cachedFastestEpoch = -1;
+  Config? _fastestCache;
 
-  void _invalidateFilterCache() => _filterEpoch++;
+  void _invalidateMeasurementCaches() => _measurementEpoch++;
   void _invalidateResults() {
     _resultEpoch++;
-    _invalidateFilterCache();
+    _invalidateMeasurementCaches();
   }
 
-  void _invalidateSavedAt() {
-    _savedAtEpoch++;
-    _invalidateFilterCache();
-  }
+  void _invalidateSavedAt() => _savedAtEpoch++;
 
   void _invalidateVisibility() {
     _visibilityEpoch++;
     // Drop old display text immediately on ownership or library changes.
     _searchTextByHash = const {};
     _cachedSearchEpoch = -1;
-    _invalidateFilterCache();
+    _fastestCache = null;
+    _benchmarkCache = const [];
+    _cachedFastestEpoch = -1;
+    _cachedBenchmarkEpoch = -1;
+    _invalidateMeasurementCaches();
   }
 
   List<(String, String, bool)> _captureSourceVisibilityInputs() =>
@@ -757,7 +758,7 @@ class ConfigController extends GetxController {
     final visible = visibleConfigs;
     testResults.length;
     final cacheEnabled = _filterWorkers.isNotEmpty;
-    if (cacheEnabled && _cachedBenchmarkEpoch == _filterEpoch) {
+    if (cacheEnabled && _cachedBenchmarkEpoch == _measurementEpoch) {
       return _benchmarkCache;
     }
     final sorted = List<Config>.of(visible)
@@ -769,7 +770,7 @@ class ConfigController extends GetxController {
     final result = List<Config>.unmodifiable(sorted);
     if (cacheEnabled) {
       _benchmarkCache = result;
-      _cachedBenchmarkEpoch = _filterEpoch;
+      _cachedBenchmarkEpoch = _measurementEpoch;
     }
     return result;
   }
@@ -784,6 +785,13 @@ class ConfigController extends GetxController {
     if (limit == 1) {
       // The benchmark banner only needs the minimum. Do not allocate and sort
       // the entire working library on every reactive result update.
+      // Read the observable even on hits, retaining the Obx subscription.
+      testResults.length;
+      final cacheEnabled = _filterWorkers.isNotEmpty;
+      if (cacheEnabled && _cachedFastestEpoch == _measurementEpoch) {
+        final cached = _fastestCache;
+        return cached == null ? [] : [cached];
+      }
       Config? fastest;
       int? fastestMs;
       for (final config in visible) {
@@ -795,7 +803,12 @@ class ConfigController extends GetxController {
           fastestMs = latency;
         }
       }
-      // Equal latency retains the first visible profile.
+      // Equal latency retains the first visible profile. Return a fresh
+      // list so consumers cannot mutate the cached selection.
+      if (cacheEnabled) {
+        _cachedFastestEpoch = _measurementEpoch;
+        _fastestCache = fastest;
+      }
       return fastest == null ? [] : [fastest];
     }
     final working = visible
@@ -941,7 +954,7 @@ class ConfigController extends GetxController {
     final sourceList = sources;
     sourceList.length;
     final cacheEnabled = _filterWorkers.isNotEmpty;
-    if (cacheEnabled && _cachedStatsEpoch == _filterEpoch) return _statsCache;
+    if (cacheEnabled && _cachedStatsEpoch == _measurementEpoch) return _statsCache;
     var tested = 0;
     var working = 0;
     final protocols = <String>{};
@@ -967,7 +980,7 @@ class ConfigController extends GetxController {
     });
     if (cacheEnabled) {
       _statsCache = stats;
-      _cachedStatsEpoch = _filterEpoch;
+      _cachedStatsEpoch = _measurementEpoch;
     }
     return stats;
   }

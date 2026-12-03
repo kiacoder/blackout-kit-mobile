@@ -404,7 +404,9 @@ class ConfigService {
     List<Config> configs, {
     String? sourceId,
   }) async {
-    final dedup = Map<dynamic, dynamic>.of(_configBox.get(_dedupKey) ?? {});
+    // Read the existing index without copying it until a new identity
+    // actually needs to be inserted. Never mutate the stored map in place.
+    var dedup = _configBox.get(_dedupKey) ?? const <dynamic, dynamic>{};
     final batch = <String, Map<String, dynamic>>{};
     var newCount = 0;
 
@@ -438,6 +440,7 @@ class ConfigService {
         continue;
       }
       if (!config.validate()) continue;
+      if (newCount == 0) dedup = Map<dynamic, dynamic>.of(dedup);
       dedup[hash] = DateTime.now().toIso8601String();
       batch['config_$hash'] = _configToMap(config, sourceId: sourceId);
       newCount++;
@@ -446,7 +449,8 @@ class ConfigService {
     if (batch.isEmpty) return 0;
 
     await _configBox.putAll(batch);
-    await _configBox.put(_dedupKey, dedup);
+    // Source-only attribution updates change records, not identity membership.
+    if (newCount > 0) await _configBox.put(_dedupKey, dedup);
     _log.i('Saved ${batch.length}/${configs.length} configs');
     return newCount;
   }

@@ -1,4 +1,5 @@
 """Local synthetic SOCKS5 upstream. Never connects to requested destinations."""
+import os
 import socket
 import socketserver
 import struct
@@ -9,6 +10,15 @@ ECHO = "192.0.2.80"
 DNS = "192.0.2.53"
 ECHO6 = "2001:db8::80"
 DNS6 = "2001:db8::53"
+
+# Fixed counters only, opt-in for lifecycle diagnosis. Throughput fixtures
+# retain their previous logging and workload.
+DIAGNOSTIC = os.environ.get("BLACKOUT_FIXTURE_DIAGNOSTIC") == "1"
+
+
+def diagnostic(marker):
+    if DIAGNOSTIC:
+        print(marker, flush=True)
 
 def exact(sock, size):
     data = b""
@@ -24,6 +34,7 @@ class Client(socketserver.BaseRequestHandler):
         sock = self.request
         sock.settimeout(10)
         try:
+            diagnostic("FIXTURE_TCP_ACCEPTED")
             prefix = exact(sock, 2)
             if prefix == b"BK":
                 if exact(sock, 6) == b"CHECK!":
@@ -32,12 +43,14 @@ class Client(socketserver.BaseRequestHandler):
                 return
             version, count = prefix
             if version != 5:
+                diagnostic("FIXTURE_PREFIX_REFUSED")
                 return
             if 0 not in exact(sock, count):
                 sock.sendall(b"\x05\xff")
                 print("FIXTURE_AUTH_REFUSED", flush=True)
                 return
             sock.sendall(b"\x05\x00")
+            diagnostic("FIXTURE_AUTH_ACCEPTED")
             version, cmd, reserved, atyp = exact(sock, 4)
             if version != 5 or reserved != 0:
                 print("FIXTURE_INVALID_HEADER", flush=True)
@@ -50,11 +63,15 @@ class Client(socketserver.BaseRequestHandler):
             ip = socket.inet_ntop(family, exact(sock, 4 if atyp == 1 else 16))
             port = struct.unpack("!H", exact(sock, 2))[0]
             if cmd == 1 and ip in (ECHO, ECHO6) and port == 41004:
+                diagnostic("FIXTURE_ECHO_TARGET_ACCEPTED")
                 sock.sendall(b"\x05\x00\x00\x01" + socket.inet_aton("0.0.0.0") + b"\x00\x00")
                 payload = exact(sock, len(b"mihomo-android-fixture-echo"))
                 if payload == b"mihomo-android-fixture-echo":
+                    diagnostic("FIXTURE_ECHO_PAYLOAD_RECEIVED")
                     sock.sendall(payload)
                     print("TCP6_FIXTURE_PASS" if ip == ECHO6 else "TCP_FIXTURE_PASS", flush=True)
+                else:
+                    diagnostic("FIXTURE_ECHO_PAYLOAD_MISMATCH")
             elif cmd == 1 and ip in (ECHO, ECHO6) and port in (41006, 41007):
                 # Fixed, bounded synthetic echo workloads. Never forward.
                 long_run = port == 41007

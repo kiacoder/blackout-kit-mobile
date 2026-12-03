@@ -256,4 +256,33 @@ void main() {
     }
   });
 
+
+  test('duplicate batch skips identity index writes but persists new owners',
+      () async {
+    final a = fixture(1), b = fixture(2), c = fixture(3);
+    await service.saveConfigs([a, b], sourceId: 's1');
+    final box = Hive.box<Map>('configs_v2');
+    const key = '_dedup_hashes';
+    final initial = Map.of(box.get(key)!);
+    final events = <BoxEvent>[];
+    final subscription = box.watch(key: key).listen(events.add);
+    try {
+      expect(await service.saveConfigs([a, b, a], sourceId: 's1'), 0);
+      expect(await service.saveConfigs([a, a], sourceId: 's2'), 0);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+      expect(box.get(key), initial);
+      expect(service.loadLibrarySnapshot().sourcesByHash[a.getHash()], {'s1', 's2'});
+      expect(await service.saveConfigs([a, c, c], sourceId: 's3'), 1);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, hasLength(1));
+      expect(box.get(key)!.keys, unorderedEquals([a.getHash(), b.getHash(), c.getHash()]));
+      expect(service.loadLibrarySnapshot().sourcesByHash[a.getHash()], {'s1', 's2', 's3'});
+      expect(service.loadLibrarySnapshot().sourcesByHash[c.getHash()], {'s3'});
+      expect(box.get(key)![a.getHash()], initial[a.getHash()]);
+    } finally {
+      await subscription.cancel();
+    }
+  });
+
 }

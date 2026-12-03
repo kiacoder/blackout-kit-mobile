@@ -66,6 +66,13 @@ FIXTURE_COUNTERS = tuple(f"{name}_FIXTURE_PASS" for name in PROTOCOLS) + (
     "FIXTURE_TARGET_REFUSED", "FIXTURE_INVALID_HEADER",
     "FIXTURE_ADDRESS_TYPE_REFUSED", "FIXTURE_AUTH_REFUSED",
     "FIXTURE_UDP_ASSOC_IDLE", "DIRECT_SENTINEL_PASS",
+    "FIXTURE_TCP_ACCEPTED", "FIXTURE_PREFIX_REFUSED", "FIXTURE_AUTH_ACCEPTED",
+    "FIXTURE_ECHO_TARGET_ACCEPTED", "FIXTURE_ECHO_PAYLOAD_RECEIVED",
+    "FIXTURE_ECHO_PAYLOAD_MISMATCH",
+)
+OWN_UID_EVIDENCE = re.compile(
+    r"MIHOMO_OWN_UID_FAILURE_EVIDENCE protected_before=([0-9]{1,10}) protected_after=([0-9]{1,10})"
+    r" running=(true|false) held=(true|false) vpn_active=(true|false) network_changed=(true|false)"
 )
 
 
@@ -75,7 +82,17 @@ def failure_diagnostics(raw, fixture, cycles):
     if len(failures) == 1 and (failures[0][1] is None or int(failures[0][1]) <= cycles):
         detail = failures[0][0]
     lines = fixture.splitlines() if fixture is not None else None
-    return {"failure": detail, "fixture_counts": (
+    own_uid = None
+    matches = [match for line in raw.splitlines() if (match := OWN_UID_EVIDENCE.fullmatch(line.strip()))]
+    if (detail is not None and detail.startswith("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads ")
+            and len(matches) == 1 and all(int(v) <= 2147483647 for v in matches[0].groups()[:2])):
+        before, after, running, held, active, changed = matches[0].groups()
+        own_uid = {
+            "protected_before": int(before), "protected_after": int(after),
+            "running": running == "true", "held": held == "true",
+            "vpn_active": active == "true", "network_changed": changed == "true",
+        }
+    return {"failure": detail, "own_uid": own_uid, "fixture_counts": (
         {marker: lines.count(marker) for marker in FIXTURE_COUNTERS} if lines is not None else None
     )}
 
@@ -189,7 +206,8 @@ def execute(args):
                       "-p", "127.0.0.1:11940:11940/tcp", "-v", str(root) + ":/repo:ro"]
             profile = None
             if args.engine == "mihomo":
-                docker += ["-p", "127.0.0.1:11940:11940/udp", "blackout-openvpn-server-lab:review",
+                docker += ["-p", "127.0.0.1:11940:11940/udp", "-e", "BLACKOUT_FIXTURE_DIAGNOSTIC=1",
+                           "blackout-openvpn-server-lab:review",
                            "python3", "/repo/tool/mihomo_android_socks_fixture.py"]
                 ready = "MIHOMO_FIXTURE_READY"
             else:

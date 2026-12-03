@@ -171,3 +171,19 @@ class FixtureTransportTests(unittest.TestCase):
             self.assertEqual(exact(sock, 10)[:4], b"\x05\x00\x00\x01")
             sock.sendall(bytes(16384))
             self.assertEqual(sock.recv(1), b"")
+
+    def test_opt_in_stage_markers_distinguish_accepted_and_echoed(self):
+        from unittest.mock import Mock, patch
+        sock = Mock()
+        sock.recv.side_effect = [
+            bytes((5, 1)), bytes((0,)), bytes((5, 1, 0, 1)),
+            socket.inet_aton(ECHO), struct.pack("!H", 41004), b"mihomo-android-fixture-echo",
+        ]
+        output = io.StringIO()
+        with (patch("tool.mihomo_android_socks_fixture.DIAGNOSTIC", True),
+              contextlib.redirect_stdout(output)):
+            Client(sock, ("127.0.0.1", 12345), None)
+        self.assertEqual(output.getvalue().splitlines(), [
+            "FIXTURE_TCP_ACCEPTED", "FIXTURE_AUTH_ACCEPTED",
+            "FIXTURE_ECHO_TARGET_ACCEPTED", "FIXTURE_ECHO_PAYLOAD_RECEIVED", "TCP_FIXTURE_PASS",
+        ])

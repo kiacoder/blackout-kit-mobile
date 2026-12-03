@@ -136,3 +136,19 @@ class LifecyclePerformanceTest(unittest.TestCase):
             self.assertFalse(output.exists())
             self.assertTrue(any(call[:2] == ("docker", "stop") for call in calls))
             self.assertTrue(any(call[-2:] == ("ACTIVATE_VPN", "default") for call in calls))
+
+    def test_own_uid_diagnostics_are_fixed_numeric_and_boolean_fields(self):
+        failure = ("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads type=PayloadFailure"
+                   " stage=ipv4-tcp-read category=SocketException errno=-1 cycle=1")
+        evidence = ("MIHOMO_OWN_UID_FAILURE_EVIDENCE protected_before=0 protected_after=1"
+                    " running=true held=false vpn_active=true network_changed=false")
+        raw = failure + chr(10) + evidence
+        result = failure_diagnostics(raw, "FIXTURE_TCP_ACCEPTED", 31)
+        self.assertEqual(result["own_uid"], {
+            "protected_before": 0, "protected_after": 1, "running": True, "held": False,
+            "vpn_active": True, "network_changed": False,
+        })
+        self.assertEqual(result["fixture_counts"]["FIXTURE_TCP_ACCEPTED"], 1)
+        self.assertIsNone(failure_diagnostics(raw + chr(10) + evidence, None, 31)["own_uid"])
+        self.assertIsNone(failure_diagnostics(raw + " private", None, 31)["own_uid"])
+        self.assertIsNone(failure_diagnostics(raw.replace("after=1", "after=9999999999"), None, 31)["own_uid"])

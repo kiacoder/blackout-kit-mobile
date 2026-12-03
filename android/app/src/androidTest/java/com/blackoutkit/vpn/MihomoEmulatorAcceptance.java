@@ -45,6 +45,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
     private boolean lifecycleTest;
     private String lifecycleCycles;
     private int lifecycleCycle;
+    private String ownUidFailureEvidence = "";
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -86,7 +87,8 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             result.putString("stream", "\nMIHOMO_ANDROID_SERVICE_FAIL phase=" + phase
                 + " type=" + failure.getClass().getSimpleName()
                 + payloadFailureDetail(failure)
-                + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n");
+                + (lifecycleCycle > 0 ? " cycle=" + lifecycleCycle : "") + "\n"
+                + ownUidFailureEvidence);
             finish(Activity.RESULT_CANCELED, result);
         }
     }
@@ -171,8 +173,27 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 require(ownRouted);
                 phase = "own-uid-payloads";
                 int before = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
-                payloads();
-                ipv6Payloads();
+                long beforeHandle = lifecycleTest ? vpnHandle(context) : 0;
+                try {
+                    payloads();
+                    ipv6Payloads();
+                } catch (Exception | AssertionError failure) {
+                    if (lifecycleTest) {
+                        try {
+                            int after = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
+                            long afterHandle = vpnHandle(context);
+                            ownUidFailureEvidence = "MIHOMO_OWN_UID_FAILURE_EVIDENCE"
+                                    + " protected_before=" + before + " protected_after=" + after
+                                    + " running=" + BlackoutVpnService.Companion.isRunning()
+                                    + " held=" + BlackoutVpnService.Companion.isTunnelHeld()
+                                    + " vpn_active=" + (afterHandle != 0)
+                                    + " network_changed=" + (beforeHandle != afterHandle) + "\n";
+                        } catch (RuntimeException unavailable) {
+                            // Never replace the original payload failure.
+                        }
+                    }
+                    throw failure;
+                }
                 int after = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
                 require(after > before);
                 android.util.Log.i("MihomoAcceptance", "OWN_UID_PROTECTED_PAYLOAD_PASS count=" + after);

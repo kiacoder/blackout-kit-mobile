@@ -1,0 +1,96 @@
+name: Synthetic UI profile lab
+
+# Branch-only experiment; no tags, releases, signing secrets, or production APK.
+on:
+  push:
+    branches: ['release/v1.20.0-blackout-expansion']
+    paths:
+      - '.github/workflows/ui-profile-lab.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ui-profile-lab-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  profile:
+    if: github.ref == 'refs/heads/release/v1.20.0-blackout-expansion'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.11'
+      - name: Verify supply chain
+        run: python3 tool/verify_supply_chain.py
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          flutter-version: '3.24.0'
+          channel: stable
+      - name: Verify toolchain and resolve locked dependencies
+        run: |
+          set -euo pipefail
+          flutter --version --machine > ui-toolchain.json
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          v = json.loads(Path("ui-toolchain.json").read_text())
+          assert v["frameworkRevision"] == "80c2e84975bbd28ecf5f8d4bd4ca5a2490bfc819"
+          assert v["engineRevision"] == "b8800d88be4866db1b15f8b954ab2573bba9960f"
+          PY
+          flutter pub get --enforce-lockfile
+          git diff --exit-code -- pubspec.yaml pubspec.lock
+      - name: Build private x86-64 profile APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          define=$(printf %s BLACKOUT_PERFORMANCE_LAB=true | base64 -w0)
+          bash ../tool/run_gradle_ci.sh :app:assembleProfile \
+            -PenableUiPerformanceLab=true \
+            -Ptarget-platform=android-x64 \
+            "-Ptarget=$GITHUB_WORKSPACE/integration_test/library_frame_performance_test.dart" \
+            "-Pdart-defines=$define"
+      - name: Verify package, ABI and APK signature before retaining artifact
+        run: |
+          set -euo pipefail
+          apk=build/app/outputs/apk/profile/app-profile.apk
+          tools="$ANDROID_HOME/build-tools/34.0.0"
+          test -s "$apk"
+          "$tools/apksigner" verify "$apk"
+          mkdir ui-profile-evidence
+          "$tools/aapt" dump badging "$apk" > ui-profile-evidence/badging.txt
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          from tool.ui_frame_performance import sha, validate_apk
+          root = Path("ui-profile-evidence")
+          apk = Path("build/app/outputs/apk/profile/app-profile.apk")
+          expected = sha(apk)
+          validate_apk(apk, expected, (root / "badging.txt").read_text())
+          (root / "build-evidence.json").write_text(json.dumps({
+              "status": "verified-profile-build-only",
+              "apk_sha256": expected,
+              "bytes": apk.stat().st_size,
+              "scope": "synthetic x86-64 profile lab; no device timings"
+          }, indent=2))
+          PY
+          cp "$apk" ui-profile-evidence/app-profile.apk
+          cp ui-toolchain.json ui-profile-evidence/
+          cp pubspec.lock ui-profile-evidence/
+          git diff --exit-code -- pubspec.yaml pubspec.lock
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: isolated-ui-profile-lab
+          path: ui-profile-evidence/
+          if-no-files-found: error
+          retention-days: 7

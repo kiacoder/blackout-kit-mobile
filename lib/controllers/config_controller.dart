@@ -679,66 +679,56 @@ class ConfigController extends GetxController {
   }
 
   List<Config> _computeFilteredConfigs() {
-    var filtered = List<Config>.of(visibleConfigs);
-
-    // Search across the display fields without repeated Hive reads. Resolve
-    // source labels from the already-loaded source and attribution maps.
+    final visible = visibleConfigs;
     final query = searchQuery.value.trim().toLowerCase();
-    if (query.isNotEmpty) {
-      final searchable = _searchCorpus(filtered);
-      filtered = filtered.where((config) =>
-          searchable[config.getHash()]!.contains(query)).toList();
-    }
-
-    // Filter by protocol
-    if (filterProtocol.value != 'all') {
-      filtered = filtered
-          .where((c) => c.protocol == filterProtocol.value)
-          .toList();
-    }
-
-    // Filter by source.
-    //
-    // The loaded snapshot already has all owners, including shared sources.
-    // No Hive reads, parsing or hashing of stored documents on a filter change.
+    final selectedProtocol = filterProtocol.value;
     final selectedSource = filterSource.value;
-    if (selectedSource != 'all') {
-      filtered = filtered.where((config) {
-        final hash = config.getHash();
-        return sourceIdsByHash[hash]?.contains(selectedSource) ??
-            sourceIdByHash[hash] == selectedSource;
-      }).toList();
+    final sortMode = sortBy.value;
+    final searchable = query.isNotEmpty ? _searchCorpus(visible) : null;
+
+    // Apply the same predicates in one pass, rather than materializing a
+    // fresh list for each filter. Cache the selected values outside the loop.
+    final filtered = <Config>[];
+    for (final config in visible) {
+      final hash = config.getHash();
+      if (searchable != null && !searchable[hash]!.contains(query)) continue;
+      if (selectedProtocol != 'all' && config.protocol != selectedProtocol) {
+        continue;
+      }
+      if (selectedSource != 'all' &&
+          !(sourceIdsByHash[hash]?.contains(selectedSource) ??
+              sourceIdByHash[hash] == selectedSource)) {
+        continue;
+      }
+      filtered.add(config);
     }
 
-    // Sort
-    filtered.sort((a, b) {
-      switch (sortBy.value) {
-        case 'speed':
-          // Throughput is not measured (see TesterService), so "speed" ranks by
-          // latency: lower is better. Untested configs sort last rather than
-          // being treated as 0 ms, which would put them at the top.
+    // Select the comparator once. Keep null handling and tie behavior
+    // identical to the existing sort, including unknown sort modes.
+    switch (sortMode) {
+      case 'speed':
+        filtered.sort((a, b) {
           final aMs = testResults[a.getHash()]?.latencyMs;
           final bMs = testResults[b.getHash()]?.latencyMs;
           if (aMs == null && bMs == null) return 0;
           if (aMs == null) return 1;
           if (bMs == null) return -1;
           return aMs.compareTo(bMs);
-        case 'name':
-          return a.displayName.compareTo(b.displayName);
-        case 'recently_added':
-          // Newest first. savedAt is written with every stored record; configs
-          // from before that field existed sort last instead of jittering.
+        });
+      case 'name':
+        filtered.sort((a, b) => a.displayName.compareTo(b.displayName));
+      case 'recently_added':
+        filtered.sort((a, b) {
           final aAt = savedAtByHash[a.getHash()];
           final bAt = savedAtByHash[b.getHash()];
           if (aAt == null && bAt == null) return 0;
           if (aAt == null) return 1;
           if (bAt == null) return -1;
           return bAt.compareTo(aAt);
-        default:
-          return 0;
-      }
-    });
-
+        });
+      default:
+        filtered.sort((a, b) => 0);
+    }
     return filtered;
   }
 

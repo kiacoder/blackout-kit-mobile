@@ -12,6 +12,80 @@ import java.util.concurrent.TimeUnit
 
 class SubprocessLifecycleTest {
     @Test
+    fun monitorStopConfirmsExitAcrossOneHundredReplacements() {
+        val monitor = OwnedEngineMonitor()
+        val exits = java.util.concurrent.atomic.AtomicInteger()
+        repeat(100) {
+            val entered = java.util.concurrent.CountDownLatch(1)
+            monitor.start { cancelled ->
+                entered.countDown()
+                try {
+                    while (!cancelled.get()) Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    // Normal cancellation.
+                } finally {
+                    exits.incrementAndGet()
+                }
+            }
+            assertEquals(true, entered.await(2, TimeUnit.SECONDS))
+            assertEquals(true, monitor.stop())
+            assertEquals(it + 1, exits.get())
+        }
+        assertEquals(true, monitor.stop())
+    }
+
+    @Test
+    fun timedOutMonitorRetainsOwnershipAndPreventsReplacement() {
+        val monitor = OwnedEngineMonitor()
+        val entered = java.util.concurrent.CountDownLatch(1)
+        val release = java.util.concurrent.CountDownLatch(1)
+        val cancelledSeen = java.util.concurrent.CountDownLatch(1)
+        monitor.start { cancelled ->
+            entered.countDown()
+            while (release.count != 0L) {
+                try {
+                    release.await()
+                } catch (_: InterruptedException) {
+                    if (cancelled.get()) cancelledSeen.countDown()
+                }
+            }
+        }
+        try {
+            assertEquals(true, entered.await(2, TimeUnit.SECONDS))
+            assertEquals(false, monitor.stop(10))
+            assertEquals(true, runCatching { monitor.start {} }.isFailure)
+            assertEquals(true, cancelledSeen.await(2, TimeUnit.SECONDS))
+        } finally {
+            release.countDown()
+            assertEquals(true, monitor.stop())
+        }
+        monitor.start {}
+        assertEquals(true, monitor.stop())
+    }
+
+    @Test
+    fun monitorCleanupRestoresCallerInterrupt() {
+        val monitor = OwnedEngineMonitor()
+        monitor.start { cancelled ->
+            while (!cancelled.get()) {
+                try {
+                    Thread.sleep(1000)
+                } catch (_: InterruptedException) {
+                    break
+                }
+            }
+        }
+        try {
+            Thread.currentThread().interrupt()
+            assertEquals(true, monitor.stop())
+            assertEquals(true, Thread.currentThread().isInterrupted)
+        } finally {
+            Thread.interrupted()
+            monitor.stop()
+        }
+    }
+
+    @Test
     fun directReadinessRequiresExactMarkerAndLiveChild() {
         val folder =
             java.nio.file.Files

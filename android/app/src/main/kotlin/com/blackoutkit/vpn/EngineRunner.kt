@@ -5,7 +5,6 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Subprocess-based engine runner, for protocols the in-process Xray core
@@ -106,8 +105,7 @@ object EngineRunner {
     @Volatile
     private var tun2socksToken: Int = -1
     private var engineProcess: Process? = null
-    private var monitorThread: Thread? = null
-    private var monitorCancelled = AtomicBoolean(true)
+    private val engineMonitor = OwnedEngineMonitor()
 
     @Volatile
     var onUnexpectedExit: ((String) -> Unit)? = null
@@ -459,40 +457,33 @@ object EngineRunner {
         }
 
         private fun startMonitor() {
-            val cancelled = AtomicBoolean(false)
-            monitorCancelled = cancelled
             val children = listOfNotNull(engineProcess, tun2socksProcess)
             val token = tun2socksToken
             val listener = onUnexpectedExit
-            monitorThread =
-                Thread({
-                    while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
-                        val exited = lifecycle.exitedProcess(children)
-                        if (exited != null) {
-                            val reason = "Engine process exited unexpectedly (code ${runCatching {
-                                exited.exitValue()
-                            }.getOrNull() ?: "unknown"})."
-                            if (!cancelled.get()) listener?.invoke(reason)
-                            return@Thread
-                        }
-                        // tun2socks was started through the native launcher, so it
-                        // is not a Process the lifecycle helper can see.
-                        val nativeStatus = if (nativeLoaded && token > 0) nativePollChild(token) else -1
-                        if (nativeStatus != -1) {
-                            val reason = "Native TUN child exited unexpectedly (code $nativeStatus)."
-                            if (!cancelled.get()) listener?.invoke(reason)
-                            return@Thread
-                        }
-                        try {
-                            Thread.sleep(MONITOR_INTERVAL_MS)
-                        } catch (_: InterruptedException) {
-                            return@Thread
-                        }
+            engineMonitor.start { cancelled ->
+                while (!cancelled.get() && !Thread.currentThread().isInterrupted) {
+                    val exited = lifecycle.exitedProcess(children)
+                    if (exited != null) {
+                        val reason = "Engine process exited unexpectedly (code ${runCatching {
+                            exited.exitValue()
+                        }.getOrNull() ?: "unknown"})."
+                        if (!cancelled.get()) listener?.invoke(reason)
+                        return@start
                     }
-                }, "blackout-engine-monitor").apply {
-                    isDaemon = true
-                    start()
+                    // Launcher-owned TUN child is not represented by Process.
+                    val nativeStatus = if (nativeLoaded && token > 0) nativePollChild(token) else -1
+                    if (nativeStatus != -1) {
+                        val reason = "Native TUN child exited unexpectedly (code $nativeStatus)."
+                        if (!cancelled.get()) listener?.invoke(reason)
+                        return@start
+                    }
+                    try {
+                        Thread.sleep(MONITOR_INTERVAL_MS)
+                    } catch (_: InterruptedException) {
+                        return@start
+                    }
                 }
+            }
         }
 
         /**
@@ -504,10 +495,10 @@ object EngineRunner {
     }
 
     fun stop() {
-        monitorCancelled.set(true)
-        monitorThread?.interrupt()
-        monitorThread = null
-        var failed = false
+        // Confirm the old monitor has left before reusing process handles.
+        // On timeout still attempt child cleanup, but retain ownership and
+        // refuse to release session resources until the monitor is drained.
+        var failed = !engineMonitor.stop()
         try {
             lifecycle.stop(listOfNotNull(tun2socksProcess, engineProcess))
             if (listOfNotNull(tun2socksProcess, engineProcess).any(ProcessCompat::isAlive)) {
@@ -544,7 +535,7 @@ object EngineRunner {
         }
         if (failed) {
             // Retain unresolved process/token handles for the next cleanup attempt.
-            lastError = "Native child cleanup did not complete within its deadline."
+            lastError = "Native child or monitor cleanup did not complete within its deadline."
             throw IllegalStateException(lastError)
         }
         socketProtector?.stop()

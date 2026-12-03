@@ -114,3 +114,49 @@ internal class SubprocessLifecycle(
         timeoutMs: Long,
     ): Boolean = waitFor(process, timeoutMs)
 }
+
+
+/** Serialized owner of one monitor thread; retain the handle until it exits. */
+internal class OwnedEngineMonitor {
+    private var thread: Thread? = null
+    private var cancelled: java.util.concurrent.atomic.AtomicBoolean? = null
+
+    fun start(run: (java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
+        check(thread == null) { "Previous engine monitor cleanup pending" }
+        val flag = java.util.concurrent.atomic.AtomicBoolean(false)
+        val worker = Thread({ run(flag) }, "blackout-engine-monitor").apply {
+            isDaemon = true
+        }
+        cancelled = flag
+        thread = worker
+        worker.start()
+    }
+
+    /** Cancellation is not proof of exit; a timed-out handle remains owned. */
+    fun stop(timeoutMs: Long = 500): Boolean {
+        require(timeoutMs in 1..10_000)
+        val worker = thread ?: return true
+        cancelled?.set(true)
+        worker.interrupt()
+        if (worker === Thread.currentThread()) return false
+        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        var interrupted = Thread.interrupted()
+        try {
+            while (worker.isAlive) {
+                val remaining = deadline - System.nanoTime()
+                if (remaining <= 0) return false
+                try {
+                    // Positive rounding prevents an accidental unbounded join.
+                    worker.join((remaining + 999_999) / 1_000_000)
+                } catch (_: InterruptedException) {
+                    interrupted = true
+                }
+            }
+            thread = null
+            cancelled = null
+            return true
+        } finally {
+            if (interrupted) Thread.currentThread().interrupt()
+        }
+    }
+}

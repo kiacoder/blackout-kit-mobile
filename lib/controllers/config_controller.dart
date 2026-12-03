@@ -976,7 +976,7 @@ class ConfigController extends GetxController {
       'protocols': List<String>.unmodifiable(protocols),
       'sources': sourceList.where((s) => s.isEnabled).length,
       'average_reliability':
-        testerService.getAverageReliability(results.values.toList()),
+        testerService.getAverageReliability(results.values),
     });
     if (cacheEnabled) {
       _statsCache = stats;

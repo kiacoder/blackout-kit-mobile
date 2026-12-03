@@ -209,3 +209,17 @@ Single fastest eligible profile selection now reuses a measurement/visibility re
 Added opt-in read-only tool/physical_battery_trial.py for explicitly authorized ARM Android hardware, pinned installed APK and exact UID, 31 observations at 60-second cadence over approximately 30 minutes. Checks physical device indicators, unplugged discharging battery, unique gauge fields, rejects known battery/thermal overrides, validates device-boottime sampling intervals, rechecks installed identity before publishing. Reports battery level and temperature, whole-device charge-counter delta only with complete nonincreasing readings, thermal status only with complete coverage; missing thermal data is unknown. Conservative lab abort at battery temperature >=45 C, thermal status >=3 or level <=15%; no device state changes or automatic disconnect. Incomplete runs publish separate evidence without summary. No app-specific energy, workload verification or comparative performance claim.
 
 Use python -m tool.physical_battery_trial --help before a later authorized hardware run. Use wireless ADB on the selected unplugged test phone; manually establish the intended workload on synthetic/authorized endpoints, verify tunnel traffic and leak behavior separately, keep display/radio/network/ambient conditions matched and repeat disconnected-idle, connected-idle and connected-load observations. Do not bypass thermal safeguards or alter battery statistics. Compare whole-device observations only with separately documented matching conditions and workload evidence. Current validation is entirely synthetic host tests, not actual phone battery measurements. Host RAM 9156220 KiB below existing 12 GiB emulator admission, no device contacted.
+
+### Historical engine workload revalidation (2026-12-03)
+
+Replayed five retained synthetic 8 MiB/direction, 128 KiB-window workload observations using tool/engine_repeatability.py. Both Mihomo inputs were checked against recorded raw log/resource SHA-256 hashes; three OpenVPN reports checked against recorded report hashes and revalidated from retained instrumentation/fixture markers plus resource windows. Identical engine APK identity within each engine's historical runs, but resource profiles and guest executions differ.
+
+| Engine | Sampling profile | Direct median Mbps | Tunnel median Mbps | Tunnel/direct |
+| --- | --- | ---: | ---: | ---: |
+| Mihomo | resources | 17.342 | 12.651 | 72.95% |
+| Mihomo | active CPU only | 18.654 | 10.290 | 55.16% |
+| OpenVPN | none | 13.495 | 6.027 | 44.66% |
+| OpenVPN | resources | 15.596 | 10.564 | 67.74% |
+| OpenVPN | active CPU only | 11.916 | 5.851 | 49.10% |
+
+Each row is a separate historical run, not matched head-to-head evidence. No pooled mean, cross-engine ranking or repeatability acceptance: every exact engine/artifact/sampling-profile stratum has one run. Mihomo's direct baseline includes SOCKS negotiation and OpenVPN's direct baseline uses raw TCP; resource windows and guest scheduling differ. Next comparative gate requires repeated same-profile runs with fixed workload, artifact identity and controlled guest settings, alternating engine order and verified cleanup. Historical Mihomo reports do not identify the test APK separately. No new runtime measurements or engine speedup claim.

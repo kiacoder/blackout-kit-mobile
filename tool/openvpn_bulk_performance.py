@@ -21,7 +21,7 @@ TEST_PACKAGE = PACKAGE + ".test"
 RUNNER = TEST_PACKAGE + "/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
 
 
-def capture_resources(adb, serial, uid, stopped, records):
+def capture_resources(adb, serial, uid, stopped, records, active_only=False):
     # The outer bounds include memory sampling and inventory checks. CPU
     # windows have their own narrower conservative boot-time bounds.
     for _ in range(120):
@@ -29,15 +29,18 @@ def capture_resources(adb, serial, uid, stopped, records):
             break
         try:
             start = device_uptime_ns(adb, serial)
-            row = sample_uid(adb, serial, uid, cpu_method="top-window", capture_cpu_window=True)
+            row = sample_uid(adb, serial, uid, cpu_method="top-window", capture_cpu_window=True,
+                             active_cpu_only=active_only)
             end = device_uptime_ns(adb, serial) + 10000000
+            if records and start < records[-1]["sample_end_ns"]:
+                continue
             records.append({key: row.get(key) for key in (
                 "pss_kib", "cpu_percent", "process_count", "inventory_stable", "cpu_start_ns", "cpu_end_ns"
             )} | {"sample_start_ns": start, "sample_end_ns": end})
         except (ValueError, OSError, subprocess.SubprocessError):
             # Missing measurement is not a zero reading.
             pass
-        stopped.wait(.25)
+        stopped.wait(0 if active_only else .25)
 
 
 def execute(args):
@@ -46,6 +49,9 @@ def execute(args):
                        for digest in (args.engine_apk_sha256, args.test_apk_sha256))
             or args.output.exists() or failure_path(args.output).exists() or not args.output.parent.is_dir()):
         raise ValueError("Require owned disposable emulator, pinned APKs and a new report")
+    active_only = getattr(args, "active_cpu_only", False)
+    if active_only and not getattr(args, "resources", False):
+        raise ValueError("Active-only sampling requires --resources")
     adb, serial = args.adb, args.serial
     engine_hash, test_hash = args.engine_apk_sha256.lower(), args.test_apk_sha256.lower()
     if (read(adb, serial, "get-state").strip() != "device"
@@ -105,7 +111,7 @@ def execute(args):
             if resources:
                 invocation += ["-e", "bulkResources", "true"]
                 sampler = threading.Thread(target=capture_resources,
-                                           args=(adb, serial, uid, stopped, records))
+                                           args=(adb, serial, uid, stopped, records, active_only))
                 sampler.start()
             try:
                 raw = command(*invocation, RUNNER, timeout=420 if resources else 360)
@@ -117,7 +123,7 @@ def execute(args):
             stage = "validate"
             report = validate(raw, fixture)
             if resources:
-                report["resources"] = summarize_resources(report, records)
+                report["resources"] = summarize_resources(report, records, active_only=active_only)
                 report["resource_samples"] = records
                 report["limitations"] += " Concurrent UID sampling adds overhead; no battery or power claim."
             stage = "identity-recheck"
@@ -171,6 +177,7 @@ def main():
     parser.add_argument("--test-apk-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resources", action="store_true")
+    parser.add_argument("--active-cpu-only", action="store_true")
     execute(parser.parse_args())
 
 

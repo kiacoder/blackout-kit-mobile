@@ -9,7 +9,7 @@ import unittest
 
 from tool.openvpn_bulk_fixture import CHUNK, CHUNKS, echo_workload, exact
 from tool.openvpn_bulk_report import validate, summarize_resources
-from tool.openvpn_bulk_performance import execute
+from tool.openvpn_bulk_performance import execute, capture_resources
 
 
 def evidence():
@@ -150,3 +150,29 @@ class OpenVpnBulkReportTests(unittest.TestCase):
         rows[0]["cpu_end_ns"] += 1
         with self.assertRaises(ValueError):
             summarize_resources(report, rows)
+
+    def test_active_only_sampler_skips_memory_and_battery_queries(self):
+        import threading
+        stop = threading.Event()
+        records = []
+        def sample(*args, **kwargs):
+            self.assertTrue(kwargs["active_cpu_only"])
+            self.assertTrue(kwargs["capture_cpu_window"])
+            stop.set()
+            return {"cpu_percent": 13.0, "inventory_stable": True, "process_count": 1,
+                    "cpu_start_ns": 2000000000, "cpu_end_ns": 4000000000}
+        with (patch("tool.openvpn_bulk_performance.device_uptime_ns", side_effect=[1000000000, 5000000000]),
+              patch("tool.openvpn_bulk_performance.sample_uid", side_effect=sample)):
+            capture_resources("adb", "emulator-5554", 10042, stop, records, True)
+        self.assertEqual(len(records), 1)
+        self.assertIsNone(records[0]["pss_kib"])
+        self.assertEqual(records[0]["cpu_percent"], 13.0)
+
+    def test_active_only_requires_resource_mode_before_adb(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             adb="adb", engine_apk_sha256="a"*64, test_apk_sha256="b"*64,
+                             output=Path(directory) / "report.json", active_cpu_only=True, resources=False)
+            with patch("tool.openvpn_bulk_performance.read") as reader, self.assertRaises(ValueError):
+                execute(args)
+            reader.assert_not_called()

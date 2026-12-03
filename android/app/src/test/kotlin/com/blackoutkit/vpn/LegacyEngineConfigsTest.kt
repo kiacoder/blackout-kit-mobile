@@ -18,12 +18,14 @@ class LegacyEngineConfigsTest {
         val direct = folder.newFolder("direct").canonicalFile
         val config = direct.resolve("session-123.json").apply { writeText("fixture") }
         val marker = direct.resolve("session-123.json.tun-ready").apply { writeText("ready") }
+        val trace = direct.resolve("session-123.json.hook-trace").apply { writeText("I") }
         val cache = direct.resolve("cache.db").apply { writeText("fixture") }
         val unrelated = direct.resolve("session-other.json").apply { writeText("fixture") }
         val other = folder.newFile("session-123.json")
         removeDirectMihomoSessions(direct)
         assertFalse(config.exists())
         assertFalse(marker.exists())
+        assertFalse(trace.exists())
         assertTrue(cache.exists())
         assertTrue(unrelated.exists())
         assertTrue(other.exists())

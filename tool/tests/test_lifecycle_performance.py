@@ -205,3 +205,17 @@ class LifecyclePerformanceTest(unittest.TestCase):
         for bad in (raw + chr(10) + broker, raw + " secret", raw.replace("denied=1", "denied=9999999999"),
                     chr(10).join([failure, broker])):
             self.assertNotIn("broker", failure_diagnostics(bad, None, 1))
+
+    def test_native_trace_rejects_malformed_or_unbounded_counts(self):
+        failure = ("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads type=PayloadFailure"
+                   " stage=ipv4-tcp-read category=SocketException errno=-1 cycle=1")
+        own = ("MIHOMO_OWN_UID_FAILURE_EVIDENCE protected_before=0 protected_after=0"
+               " running=true held=false vpn_active=true network_changed=false")
+        trace = ("MIHOMO_HOOK_TRACE_EVIDENCE events=4 capped=false entered=1 control=1 dial_failed=1"
+                 " unix_connected=0 transport_failed=0 write_failed=0 sent=0 ack_failed=0"
+                 " acknowledged=0 control_failed=0")
+        raw = chr(10).join([failure, own, trace])
+        self.assertEqual(failure_diagnostics(raw, None, 1)["hook_trace"]["dial_failed"], 1)
+        for bad in (raw + " secret", raw + chr(10) + trace, raw.replace("events=4", "events=5"),
+                    raw.replace("capped=false", "capped=true"), chr(10).join([failure, trace])):
+            self.assertNotIn("hook_trace", failure_diagnostics(bad, None, 1))

@@ -90,6 +90,8 @@ android {
                 (project.findProperty("enableOpenVpnCandidate") == "true").toString()
         // Opt-in development adapter, NOT a shipped/verified engine. No binary
         // is downloaded at runtime. Supply reviewed GPL-compliant artifacts.
+        buildConfigField "boolean", "ENABLE_MIHOMO_HOOK_TRACE",
+                (project.findProperty("enableMihomoHookTrace") == "true").toString()
         buildConfigField "boolean", "ENABLE_MIHOMO_DIRECT_TUN",
                 (project.findProperty("enableMihomoDirectTun") == "true").toString()
         buildConfigField "boolean", "ENABLE_EXPERIMENTAL_MIHOMO",
@@ -171,6 +173,13 @@ android {
     def mihomoEmulator = project.findProperty("enableMihomoEmulator") == "true"
     def directMihomo = project.findProperty("enableMihomoDirectTun") == "true"
     def directArmCandidate = directMihomo && !mihomoEmulator
+    def hookTrace = project.findProperty("enableMihomoHookTrace") == "true"
+    if (hookTrace && (!directMihomo || !mihomoEmulator ||
+            project.findProperty("enableMihomo") != "true" ||
+            gradle.startParameter.taskNames.isEmpty())) {
+        throw new GradleException("Hook trace requires isolated direct Mihomo emulator debug tasks")
+    }
+
     if (directMihomo && (project.findProperty("enableMihomo") != "true" ||
             (directArmCandidate && project.findProperty("enableDualEngineTest") != "true"))) {
         throw new GradleException("Direct Mihomo requires an isolated emulator or dual ARM candidate")
@@ -185,9 +194,13 @@ android {
         throw new GradleException("Mihomo emulator requires isolated x86-64 debug tasks")
     }
     if (project.findProperty("enableMihomo") == "true") {
-        def mihomoDir = rootProject.file(directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
+        def mihomoDir = rootProject.file(hookTrace ? "../.cache/mihomo-hook-trace-emulator-jni" :
+                (directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
                 (directMihomo ? "../.cache/mihomo-direct-emulator-jni" :
-                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni")))
+                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni"))))
+        if (hookTrace && !new File(mihomoDir, "HOOK_TRACE_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing reviewed emulator hook-trace provenance")
+        }
         if (directArmCandidate && !new File(mihomoDir, "DIRECT_BUILD_PROVENANCE.json").isFile()) {
             throw new GradleException("Missing direct ARM candidate provenance")
         }
@@ -280,6 +293,7 @@ android {
             // Never enable an unverified tunnel in a distribution build.
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_NATIVE_TUNNELS", "false"
             buildConfigField "boolean", "ENABLE_MIHOMO_DIRECT_TUN", "false"
+            buildConfigField "boolean", "ENABLE_MIHOMO_HOOK_TRACE", "false"
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_MIHOMO", "false"
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_OPENVPN", "false"
             signingConfig = hasReleaseKey ? signingConfigs.release : signingConfigs.debug

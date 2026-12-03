@@ -48,7 +48,63 @@ func main() {
 }
 
 
-def prepare(source: Path, output: Path) -> Path:
+def add_hook_trace(content):
+    """Instrument only the separately built emulator diagnostic overlay."""
+    def replace(old, new):
+        nonlocal content
+        if content.count(old) != 1:
+            raise ValueError("Unexpected hook trace layout")
+        content = content.replace(old, new, 1)
+
+    replace('    "time"', '    "time"\n    "sync"')
+    replace('        dialer.DefaultSocketHook = blackoutProtectSocket',
+            """        // Exclusive, app-private synthetic lab trace. No raw fd, address or error text.
+        if configFile == "" {
+            log.Fatalln("Missing diagnostic configuration path")
+        }
+        var traceErr error
+        blackoutTraceFile, traceErr = os.OpenFile(configFile+".hook-trace", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+        if traceErr != nil {
+            log.Fatalln("Cannot create private hook trace")
+        }
+        blackoutTrace('I')
+        dialer.DefaultSocketHook = blackoutProtectSocket""")
+    replace('    var protectErr error\n    controlErr := raw.Control(func(fd uintptr) {',
+            "    blackoutTrace('E')\n    var protectErr error\n    controlErr := raw.Control(func(fd uintptr) {\n        blackoutTrace('C')")
+    replace('if err != nil { protectErr = err; return }', "if err != nil { blackoutTrace('D'); protectErr = err; return }\n        blackoutTrace('U')")
+    replace('if !ok { protectErr = fmt.Errorf("invalid protector transport"); return }',
+            """if !ok { blackoutTrace('T'); protectErr = fmt.Errorf("invalid protector transport"); return }""")
+    replace('if err != nil || n != 1 { protectErr = fmt.Errorf("socket protection request failed"); return }',
+            """if err != nil || n != 1 { blackoutTrace('W'); protectErr = fmt.Errorf("socket protection request failed"); return }
+        blackoutTrace('S')""")
+    replace('            protectErr = fmt.Errorf("socket protection denied")',
+            """            blackoutTrace('R')
+            protectErr = fmt.Errorf("socket protection denied")
+        } else {
+            blackoutTrace('A')""")
+    replace('    if controlErr != nil { return controlErr }',
+            "    if controlErr != nil { blackoutTrace('X'); return controlErr }")
+    content += """
+var blackoutTraceFile *os.File
+var blackoutTraceMu sync.Mutex
+var blackoutTraceCount int
+
+func blackoutTrace(stage byte) {
+    blackoutTraceMu.Lock()
+    defer blackoutTraceMu.Unlock()
+    // Cap diagnostics even on sustained or malicious traffic. No retries,
+    // error text, destinations, or fd values. Failure never grants a dial.
+    if blackoutTraceFile == nil || blackoutTraceCount >= 256 {
+        return
+    }
+    blackoutTraceCount++
+    _, _ = blackoutTraceFile.Write([]byte{stage})
+}
+"""
+    return content
+
+
+def prepare(source: Path, output: Path, hook_trace=False) -> Path:
     source, output = source.resolve(), output.resolve()
     replacement = {}
     for relative, (pin, anchor, patch) in FILES.items():
@@ -88,6 +144,8 @@ func blackoutProtectSocket(network, address string, raw syscall.RawConn) error {
     return protectErr
 }
 """
+        if relative == "main.go" and hook_trace:
+            content = add_hook_trace(content)
         if relative == "listener/listener.go":
             imports = '\t"net"\n'
             ready = '\ttunLister = lister\n'
@@ -119,5 +177,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
+    parser.add_argument("--hook-trace", action="store_true", help="separate emulator diagnostic overlay only")
     args = parser.parse_args()
-    print(prepare(args.source, args.output))
+    print(prepare(args.source, args.output, hook_trace=args.hook_trace))

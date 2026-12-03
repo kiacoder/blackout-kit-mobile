@@ -192,6 +192,10 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                             if (broker != null) {
                                 ownUidFailureEvidence += "MIHOMO_BROKER_FAILURE_EVIDENCE " + broker + "\n";
                             }
+                            String trace = EngineRunner.INSTANCE.directHookTraceDiagnostics();
+                            if (trace != null) {
+                                ownUidFailureEvidence += "MIHOMO_HOOK_TRACE_EVIDENCE " + trace + "\n";
+                            }
                         } catch (RuntimeException unavailable) {
                             // Never replace the original payload failure.
                         }
@@ -200,6 +204,11 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                 }
                 int after = EngineRunner.INSTANCE.getDirectProtectedSocketCount();
                 require(after > before);
+                if (BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) {
+                    phase = "own-uid-hook-trace";
+                    String trace = EngineRunner.INSTANCE.directHookTraceDiagnostics();
+                    require(trace != null && trace.matches(".* acknowledged=[1-9][0-9]* .*"));
+                }
                 android.util.Log.i("MihomoAcceptance", "OWN_UID_PROTECTED_PAYLOAD_PASS count=" + after);
                 phase = "own-uid-sentinel";
                 sentinel(context, false);
@@ -278,7 +287,7 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
             require(!BlackoutVpnService.Companion.isTunnelHeld());
             require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) {
-                String[] sessions = direct.list((dir, name) -> name.matches("session--?[0-9]+\\.json(\\.tun-ready)?"));
+                String[] sessions = direct.list((dir, name) -> name.matches("session--?[0-9]+\\.json(\\.tun-ready|\\.hook-trace)?"));
                 require(sessions != null && sessions.length == 0);
             }
             if (timing != null) timing.stopped();

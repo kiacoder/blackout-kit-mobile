@@ -45,7 +45,7 @@ internal fun removeLegacyEngineConfigs(directory: File) {
 internal fun removeDirectMihomoSessions(directory: File) {
     val root = privateEngineDirectory(directory)
     val entries = root.listFiles() ?: throw IOException("Cannot inspect direct engine directory")
-    val session = Regex("session--?[0-9]+\\.json(\\.tun-ready)?")
+    val session = Regex("session--?[0-9]+\\.json(\\.tun-ready|\\.hook-trace)?")
     for (file in entries.filter { session.matches(it.name) }) {
         if (!isPrivateEnginePath(file) || !file.isFile || !file.delete()) {
             throw IOException("Stale direct engine session cleanup failed")

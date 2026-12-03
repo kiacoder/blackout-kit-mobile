@@ -152,6 +152,9 @@ object EngineRunner {
     private var directReadyFile: File? = null
 
     @Volatile
+    private var directHookTraceFile: File? = null
+
+    @Volatile
     private var socketProtector: MihomoSocketProtector? = null
 
     /** Counts successful Android protect calls, never addresses or credentials. */
@@ -161,6 +164,30 @@ object EngineRunner {
 
     fun directProtectionDiagnostics(): String? =
         if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.diagnosticCounts() else null
+
+    /** Only the separately staged emulator diagnostic build can emit this. */
+    fun directHookTraceDiagnostics(): String? {
+        if (!BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) return null
+        val trace = directHookTraceFile ?: return null
+        return try {
+            if (!isPrivateEnginePath(trace) || !trace.isFile) return null
+            val bytes = trace.inputStream().use { input ->
+                val buffer = ByteArray(257)
+                var size = 0
+                while (size < buffer.size) {
+                    val count = input.read(buffer, size, buffer.size - size)
+                    if (count <= 0) break
+                    size += count
+                }
+                buffer.copyOf(size)
+            }
+            HookTraceSummary.parse(bytes)
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        }
+    }
 
     fun start(
         context: Context,
@@ -306,6 +333,11 @@ object EngineRunner {
             val marker = File(files.configFile.absolutePath + ".tun-ready")
             check(isPrivateEnginePath(marker) && !marker.exists()) { "Unexpected direct readiness marker" }
             directReadyFile = marker
+            if (BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) {
+                val trace = File(files.configFile.absolutePath + ".hook-trace")
+                check(isPrivateEnginePath(trace) && !trace.exists()) { "Unexpected hook trace file" }
+                directHookTraceFile = trace
+            }
             val broker = MihomoSocketProtector(context as android.net.VpnService)
             socketProtector = broker
             tun2socksToken =
@@ -522,6 +554,12 @@ object EngineRunner {
                 "Direct readiness marker cleanup failed"
             }
             directReadyFile = null
+        }
+        directHookTraceFile?.let { trace ->
+            check(isPrivateEnginePath(trace) && (!trace.exists() || (trace.isFile && trace.delete()))) {
+                "Direct hook trace cleanup failed"
+            }
+            directHookTraceFile = null
         }
         configOwner.release()
     }

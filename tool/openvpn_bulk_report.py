@@ -74,7 +74,7 @@ def validate(raw, fixture):
             "scope": "synthetic 8 MiB per-direction echo; OpenVPN own UID certificate IPv4 TCP fixture",
             "limitations": "Direct first, fixed order; connection and echo paths differ. Not saturated link capacity or physical-device performance."}
 
-def summarize_resources(report, records):
+def summarize_resources(report, records, active_only=False):
     idle = report.get("idle_span")
     tunnel = [row for row in report["samples"] if row["mode"] == "tunnel"]
     if idle is None or any("start_ns" not in row for row in tunnel):
@@ -96,6 +96,8 @@ def summarize_resources(report, records):
         if row.get("inventory_stable") is not True or type(count) is not int or not 1 <= count <= 16:
             continue
         pss = row.get("pss_kib")
+        if active_only and pss is not None:
+            raise ValueError("Unexpected memory observation in active-only sampling")
         if pss is not None:
             if type(pss) is not int or pss <= 0:
                 raise ValueError("Invalid PSS sample")
@@ -121,4 +123,4 @@ def summarize_resources(report, records):
     return {"active_cpu_percent_one_core": summary(active_cpu),
             "idle_cpu_percent_one_core": summary(idle_cpu), "idle_pss_kib": summary(idle_pss),
             "scope": "stable visible app UID inventory; 2s CPU windows fully enclosed by verified spans",
-            "minimum_samples": 3}
+            "minimum_samples": 3, "sampling_profile": "active-cpu-only" if active_only else "resources"}

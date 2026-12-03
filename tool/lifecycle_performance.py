@@ -84,6 +84,14 @@ BROKER_EVIDENCE = re.compile(
 )
 
 
+HOOK_FIELDS = ("entered", "control", "dial_failed", "unix_connected", "transport_failed",
+               "write_failed", "sent", "ack_failed", "acknowledged", "control_failed")
+HOOK_EVIDENCE = re.compile(
+    r"MIHOMO_HOOK_TRACE_EVIDENCE events=([1-9][0-9]{0,2}) capped=(true|false)"
+    + "".join(r" " + key + r"=([0-9]{1,3})" for key in HOOK_FIELDS)
+)
+
+
 def failure_diagnostics(raw, fixture, cycles):
     failures = [match for line in raw.splitlines() if (match := FAILURE.fullmatch(line.strip()))]
     detail = None
@@ -112,6 +120,14 @@ def failure_diagnostics(raw, fixture, cycles):
                 # Counts are independent atomic snapshots, not a transactional ledger.
                 result["broker"] = {**counters, "running": broker[0].groups()[-2] == "true",
                                     "alive": broker[0].groups()[-1] == "true"}
+    if own_uid is not None:
+        trace = [m for line in raw.splitlines() if (m := HOOK_EVIDENCE.fullmatch(line.strip()))]
+        if len(trace) == 1:
+            events = int(trace[0][1])
+            capped = trace[0][2] == "true"
+            values = list(map(int, trace[0].groups()[2:]))
+            if 1 <= events <= 256 and capped == (events == 256) and sum(values) == events - 1:
+                result["hook_trace"] = {"events": events, "capped": capped, **dict(zip(HOOK_FIELDS, values))}
     if detail is not None and detail.startswith("OPENVPN_CANDIDATE_FAIL "):
         try:
             partial, _ = thread_audit_rows(raw)

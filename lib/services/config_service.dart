@@ -336,6 +336,22 @@ class ConfigService {
     });
   }
 
+  /// A duplicate from an existing owner does not need a record copy or set.
+  /// Validate the stored owner list before returning, even on a no-op.
+  Map<String, dynamic>? _withSourceOwner(Map existing, String sourceId) {
+    final primary = existing['sourceId'];
+    final owners = (existing['sourceIds'] as List?)?.cast<String>() ?? const <String>[];
+    var alreadyOwned = primary == sourceId;
+    for (final owner in owners) {
+      if (owner == sourceId) alreadyOwned = true;
+    }
+    if (alreadyOwned) return null;
+    final ids = <String>{if (primary is String) primary, ...owners, sourceId};
+    return Map<String, dynamic>.from(existing)
+      ..['sourceIds'] = ids.toList()
+      ..['sourceId'] = sourceId;
+  }
+
   Future<bool> saveConfig(Config config, {String? sourceId}) =>
       _mutateConfigs(() => _saveConfig(config, sourceId: sourceId));
 
@@ -353,15 +369,8 @@ class ConfigService {
           final key = 'config_$hash';
           final existing = _configBox.get(key);
           if (existing is Map) {
-            final ids = <String>{
-              if (existing['sourceId'] is String) existing['sourceId'] as String,
-              ...((existing['sourceIds'] as List?)?.cast<String>() ?? const []),
-            };
-            if (ids.add(sourceId)) {
-              await _configBox.put(key, Map<String, dynamic>.from(existing)
-                ..['sourceIds'] = ids.toList()
-                ..['sourceId'] = sourceId);
-            }
+            final next = _withSourceOwner(existing, sourceId);
+            if (next != null) await _configBox.put(key, next);
           }
         }
         _log.w('Duplicate config detected');
@@ -380,8 +389,9 @@ class ConfigService {
       );
 
       // Update dedup tracker
-      dedup[hash] = DateTime.now().toIso8601String();
-      await _configBox.put(_dedupKey, dedup);
+      final nextDedup = Map<dynamic, dynamic>.of(dedup);
+      nextDedup[hash] = DateTime.now().toIso8601String();
+      await _configBox.put(_dedupKey, nextDedup);
 
       _log.i('Saved config');
       return true;
@@ -420,21 +430,13 @@ class ConfigService {
         // counters honest instead of showing a permanent 0.
         if (sourceId != null) {
           final key = 'config_$hash';
+          // An already staged record has this batch's owner. Do not copy
+          // it again for repeated identities within the same feed.
+          if (batch.containsKey(key)) continue;
           final existing = _configBox.get(key);
           if (existing is Map) {
-            final next = Map<String, dynamic>.from(existing);
-            final ids = <String>{
-              if (existing['sourceId'] is String) existing['sourceId'] as String,
-              ...((existing['sourceIds'] as List?)?.cast<String>() ?? const []),
-            };
-            if (ids.add(sourceId)) {
-              // Keep sourceId as the newest owner for display purposes, and
-              // record the full set so disabling one repository no longer
-              // hides a config another repository also provides.
-              next['sourceIds'] = ids.toList();
-              next['sourceId'] = sourceId;
-              batch[key] = next;
-            }
+            final next = _withSourceOwner(existing, sourceId);
+            if (next != null) batch[key] = next;
           }
         }
         continue;

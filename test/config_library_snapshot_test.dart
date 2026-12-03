@@ -285,4 +285,33 @@ void main() {
     }
   });
 
+
+  test('duplicate ownership no-ops preserve record identity and ordered owners', () async {
+    final a = fixture(1);
+    await service.saveConfig(a, sourceId: 's1');
+    await service.saveConfig(a, sourceId: 's2');
+    final box = Hive.box<Map>('configs_v2');
+    final key = 'config_${a.getHash()}';
+    final original = box.get(key)!;
+    final events = <BoxEvent>[];
+    final subscription = box.watch(key: key).listen(events.add);
+    try {
+      expect(await service.saveConfigs(List.filled(20, a), sourceId: 's1'), 0);
+      expect(await service.saveConfig(a, sourceId: 's2'), isFalse);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, isEmpty);
+      expect(identical(box.get(key), original), isTrue);
+      expect(original['sourceId'], 's2');
+      expect(original['sourceIds'], ['s1', 's2']);
+      expect(await service.saveConfigs(List.filled(20, a), sourceId: 's3'), 0);
+      await Future<void>.delayed(Duration.zero);
+      expect(events, hasLength(1));
+      expect(box.get(key)!['sourceId'], 's3');
+      expect(box.get(key)!['sourceIds'], ['s2', 's1', 's3']);
+      expect(original['sourceIds'], ['s1', 's2']);
+    } finally {
+      await subscription.cancel();
+    }
+  });
+
 }

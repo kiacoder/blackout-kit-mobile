@@ -5,13 +5,14 @@ covers guest admission and teardown; both are required for an owned run.
 '''
 import argparse
 import hashlib
+import json
 import re
 import socket
 import subprocess
 import time
 from pathlib import Path
 
-from tool.lifecycle_performance import command, execute as lifecycle, failure_path, publish_report
+from tool.lifecycle_performance import command, execute as lifecycle, failure_path, publish_report, summary
 from tool.device_metrics import verify_installed_apk
 
 MIN_FREE_KIB = 12 * 1024 * 1024
@@ -123,6 +124,49 @@ def stop_owned(adb, serial, process):
         time.sleep(min(0.5, remaining))
 
 
+def validated_inner_hash(output, args):
+    """Bind the wrapper to the expected completed inner report, not file existence."""
+    if failure_path(output).exists() or not output.is_file() or not 0 < output.stat().st_size <= 2_000_000:
+        raise ValueError("Lifecycle report missing or incomplete")
+    raw = output.read_bytes()
+    if not 0 < len(raw) <= 2_000_000:
+        raise ValueError("Lifecycle report size invalid")
+    report = json.loads(raw)
+    expected = {"engine": "mihomo", "mode": args.mode, "cycles": args.cycles,
+                "engine_apk_sha256": args.engine_sha, "test_apk_sha256": args.test_sha,
+                "device_abi": "x86_64"}
+    if (not isinstance(report, dict) or "status" in report
+            or any(report.get(k) != v for k, v in expected.items())
+            or type(report.get("cycles")) is not int
+            or not isinstance(report.get("api"), str)
+            or not re.fullmatch(r"[1-9][0-9]{0,2}", report["api"])):
+        raise ValueError("Lifecycle report identity mismatch")
+    rows = report.get("samples")
+    fields = {"ready_ns", "traffic_ns", "stop_ns", "fd_before", "fd_after",
+              "threads_before", "threads_after"}
+    if not isinstance(rows, list) or len(rows) != args.cycles:
+        raise ValueError("Lifecycle report sample inventory invalid")
+    for row in rows:
+        if (not isinstance(row, dict) or set(row) != fields
+                or any(type(value) is not int or value <= 0 for value in row.values())
+                or not row["ready_ns"] < row["traffic_ns"] <= 120_000_000_000
+                or row["stop_ns"] > 20_000_000_000
+                or any(row[k] > 999999 for k in fields if not k.endswith("_ns"))):
+            raise ValueError("Lifecycle report sample invalid")
+    batches = args.cycles if args.mode == "cold" else 1
+    hashes = report.get("instrumentation_output_sha256")
+    memory = report.get("guest_memory_samples")
+    if (not isinstance(hashes, list) or len(hashes) != batches
+            or any(not isinstance(h, str) or not re.fullmatch(r"[a-f0-9]{64}", h) for h in hashes)
+            or not isinstance(memory, list) or len(memory) != batches
+            or any(not isinstance(item, dict) or set(item) != {"completed_cycles", "before"}
+                   or type(item["completed_cycles"]) is not int or item["completed_cycles"] != i
+                   for i, item in enumerate(memory))
+            or report.get("summary") != summary(rows, args.mode)):
+        raise ValueError("Lifecycle report evidence mismatch")
+    return hashlib.sha256(raw).hexdigest()
+
+
 def wrapper_path(output):
     return output.with_name(output.name + ".wrapper.json")
 
@@ -158,6 +202,7 @@ def run(args):
     process = None
     cleaned = False
     failure = None
+    validated_hash = None
     # The runner has exclusive use of this fresh serial. Do not start
     # another emulator on it concurrently.
     try:
@@ -183,8 +228,7 @@ def run(args):
                 engine="mihomo", mode=args.mode, cycles=args.cycles,
                 engine_apk_sha256=args.engine_sha, test_apk_sha256=args.test_sha,
                 output=output, guest_memory_evidence=True, exit_delta_evidence=True))
-            if not output.is_file() or failure_path(output).exists():
-                raise ValueError("Lifecycle report missing")
+            validated_hash = validated_inner_hash(output, args)
             stage = "identity-recheck"
             verify_installed_apk(adb, serial, "com.blackoutkit.vpn.openvpntest", args.probe_sha)
             stage = "complete"
@@ -204,7 +248,9 @@ def run(args):
                 inner_hash = hashlib.sha256(inner.read_bytes()).hexdigest()
         except OSError:
             pass
-        accepted = stage == "complete" and cleaned and inner_hash is not None
+        accepted = (stage == "complete" and failure is None and cleaned
+                    and validated_hash is not None and inner_hash == validated_hash
+                    and not failure_path(output).exists())
         publish_report(wrapper, {"status": "accepted" if accepted else "incomplete",
                                  "inner_report_sha256": inner_hash,
                                  "stage": stage, "host_free_kib_at_admission": free,

@@ -8,8 +8,10 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 from tool.mihomo_lifecycle_emulator import (
-    MIN_FREE_KIB, emulator_inventory, install, run, stop_owned, verify_artifact, wrapper_path,
+    MIN_FREE_KIB, emulator_inventory, install, run, stop_owned, verify_artifact, wrapper_path, validated_inner_hash,
 )
+
+from tool.lifecycle_performance import summary
 
 
 class OwnedLifecycleTests(unittest.TestCase):
@@ -28,6 +30,30 @@ class OwnedLifecycleTests(unittest.TestCase):
             path.write_bytes(name.encode())
             setattr(self.args, name + "_apk", path)
             setattr(self.args, name + "_sha", hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def inner_report(self):
+        rows = [dict(ready_ns=1, traffic_ns=2, stop_ns=1, fd_before=1, fd_after=1,
+                     threads_before=1, threads_after=1) for _ in range(self.args.cycles)]
+        batches = self.args.cycles if self.args.mode == "cold" else 1
+        return dict(engine="mihomo", mode=self.args.mode, cycles=self.args.cycles,
+                    engine_apk_sha256=self.args.engine_sha, test_apk_sha256=self.args.test_sha,
+                    device_abi="x86_64", api="37", samples=rows, summary=summary(rows, self.args.mode),
+                    instrumentation_output_sha256=["a" * 64] * batches,
+                    guest_memory_samples=[dict(completed_cycles=i, before=None) for i in range(batches)])
+
+    def test_inner_report_rejects_mismatched_evidence(self):
+        for mode in ("cold", "warm"):
+            self.args.mode = mode
+            report = self.inner_report()
+            self.args.output.write_text(json.dumps(report), encoding="utf-8")
+            self.assertEqual(validated_inner_hash(self.args.output, self.args),
+                             hashlib.sha256(self.args.output.read_bytes()).hexdigest())
+            for field, value in (("engine", "openvpn"), ("cycles", 1), ("samples", []),
+                                 ("summary", {}), ("instrumentation_output_sha256", []),
+                                 ("guest_memory_samples", []), ("status", "failed")):
+                self.args.output.write_text(json.dumps({**report, field: value}), encoding="utf-8")
+                with self.subTest(mode=mode, field=field), self.assertRaises(ValueError):
+                    validated_inner_hash(self.args.output, self.args)
 
     def test_hash_and_inventory_rejection(self):
         verify_artifact(self.args.engine_apk, self.args.engine_sha)
@@ -97,7 +123,7 @@ class OwnedLifecycleTests(unittest.TestCase):
         cmd.assert_not_called()
 
     def test_wrapper_requires_lifecycle_and_cleanup(self):
-        for scenario in ("success", "install", "lifecycle", "cleanup", "probe"):
+        for scenario in ("success", "install", "lifecycle", "cleanup", "probe", "invalid-report", "altered-report"):
             with self.subTest(scenario=scenario):
                 self.args.output = self.root / (scenario + ".json")
                 def inner(args):
@@ -105,7 +131,12 @@ class OwnedLifecycleTests(unittest.TestCase):
                     self.assertEqual(args.engine_apk_sha256, self.args.engine_sha)
                     if scenario == "lifecycle":
                         raise RuntimeError("synthetic lifecycle failure")
-                    args.output.write_text("{}", encoding="utf-8")
+                    args.output.write_text(json.dumps({} if scenario == "invalid-report" else self.inner_report()), encoding="utf-8")
+                def stop_inner(*_):
+                    if scenario == "cleanup":
+                        raise ValueError("cleanup")
+                    if scenario == "altered-report":
+                        self.args.output.write_text("{}", encoding="utf-8")
                 with (patch("tool.mihomo_lifecycle_emulator.emulator_inventory", return_value=set()),
                       patch("tool.mihomo_lifecycle_emulator.require_free_ports"),
                       patch("tool.mihomo_lifecycle_emulator.host_memory", return_value=MIN_FREE_KIB),
@@ -117,7 +148,7 @@ class OwnedLifecycleTests(unittest.TestCase):
                             side_effect=ValueError("probe") if scenario == "probe" else None),
                       patch("tool.mihomo_lifecycle_emulator.lifecycle", side_effect=inner) as lifecycle,
                       patch("tool.mihomo_lifecycle_emulator.stop_owned",
-                            side_effect=ValueError("cleanup") if scenario == "cleanup" else None) as stop):
+                            side_effect=stop_inner) as stop):
                     if scenario == "success":
                         run(self.args)
                     else:

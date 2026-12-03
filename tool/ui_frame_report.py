@@ -20,11 +20,16 @@ def validate(data):
             or report.get("scroll_drags") != 12 or report.get("budget_reference_us") != 16667
             or report.get("profile_mode") is not True):
         raise ValueError("Unexpected workload inventory")
+    if set(data) != {"blackout_library_frames"} or set(report) != {
+            "scope", "profiles", "search_changes", "scroll_drags", "budget_reference_us",
+            "profile_mode", "build", "raster", "total_span"}:
+        raise ValueError("Unexpected frame report fields")
     counts = []
     for key in ("build", "raster", "total_span"):
         row = report.get(key)
-        if not isinstance(row, dict):
-            raise ValueError("Missing timing distribution")
+        if not isinstance(row, dict) or set(row) != {
+                "frames", "median_us", "p95_nearest_rank_us", "max_us", "over_60hz_reference_budget"}:
+            raise ValueError("Invalid timing distribution fields")
         n = row.get("frames")
         if type(n) is not int or not 20 <= n <= 20000:
             raise ValueError("Invalid frame count")

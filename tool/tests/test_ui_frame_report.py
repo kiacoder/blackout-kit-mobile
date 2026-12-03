@@ -40,3 +40,13 @@ class UiFrameReportTests(unittest.TestCase):
             data["blackout_library_frames"]["build"][key] = value
             with self.subTest(key=key, value=value), self.assertRaises(ValueError):
                 validate(data)
+
+    def test_rejects_unexpected_report_fields(self):
+        for level in ("outer", "report", "distribution"):
+            data = fixture()
+            target = data if level == "outer" else data["blackout_library_frames"]
+            if level == "distribution":
+                target = target["build"]
+            target["unexpected"] = "private content"
+            with self.assertRaises(ValueError):
+                validate(data)

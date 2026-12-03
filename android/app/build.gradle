@@ -162,6 +162,7 @@ android {
             !gradle.startParameter.taskNames.every { it.tokenize(":").last() == "assembleProfile" } ||
             ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels",
              "enableMihomo", "enableMihomoEmulator", "enableMihomoDirectTun",
+             "enableMihomoHookTrace", "enableMihomoReadyAfterConfig",
              "enableOpenVpnCandidate", "enableOpenVpnEmulator", "enableDualEngineTest"].any {
                 project.findProperty(it) == "true"
             } ||

@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/ui-profile-lab.yml'
       - 'tool/run_ui_profile_emulator_ci.sh'
+      - 'tool/ui_frame_performance.py'
   workflow_dispatch:
 
 permissions:

@@ -1,5 +1,7 @@
 import hashlib
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 import warnings
@@ -9,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from tool.tests.test_ui_frame_report import fixture
-from tool.ui_frame_performance import PACKAGE, execute, validate_apk, package_present
+from tool.ui_frame_performance import PACKAGE, execute, validate_apk, package_present, run_driver
 
 
 BADGING = ("package: name='com.blackoutkit.vpn.uiperflab' versionCode='2065' "
@@ -80,8 +82,27 @@ class UiFramePerformanceTests(unittest.TestCase):
         self.assertEqual(cmd.call_count, 1)
         self.assertFalse(self.output.exists())
 
+    def test_driver_leaves_teardown_to_verified_runner(self):
+        root = self.root / "flutter"
+        cache = root / "bin/cache"
+        for path in (cache / "dart-sdk/bin" / ("dart.exe" if os.name == "nt" else "dart"),
+                     cache / "flutter_tools.snapshot",
+                     root / "packages/flutter_tools/.dart_tool/package_config.json"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        response = self.root / "response.json"
+        with patch("tool.ui_frame_performance.subprocess.run") as call:
+            call.return_value.returncode = 0
+            run_driver(root, self.root, self.args.serial, self.apk, response)
+        argv = call.call_args.args[0]
+        self.assertIn("--keep-app-running", argv)
+        self.assertNotIn("--no-keep-app-running", argv)
+        self.assertIn("--no-build", argv)
+        self.assertIn("--no-pub", argv)
+        self.assertEqual(call.call_args.kwargs["env"]["BLACKOUT_UI_FRAME_OUTPUT"], str(response))
+
     def test_runtime_acceptance_and_failures(self):
-        for failure in ("none", "install", "driver", "report", "identity", "cleanup"):
+        for failure in ("none", "install", "driver", "report", "identity", "driver-uninstalled", "cleanup"):
             with self.subTest(failure=failure):
                 self.args.output = self.root / (failure + ".json")
                 installed = False
@@ -106,6 +127,9 @@ class UiFramePerformanceTests(unittest.TestCase):
                     return ""
 
                 def fake_driver(root, sdk, serial, apk, response):
+                    nonlocal installed
+                    if failure == "driver-uninstalled":
+                        installed = False
                     if failure == "driver":
                         raise RuntimeError("synthetic driver failure")
                     response.write_text(json.dumps({} if failure == "report" else fixture()), encoding="utf-8")
@@ -113,6 +137,8 @@ class UiFramePerformanceTests(unittest.TestCase):
                 def verify(*args):
                     nonlocal identities
                     identities += 1
+                    if not installed:
+                        raise subprocess.CalledProcessError(1, "pm path")
                     if failure == "identity" and identities > 1:
                         raise ValueError("APK identity changed")
 
@@ -125,7 +151,7 @@ class UiFramePerformanceTests(unittest.TestCase):
                     if failure == "none":
                         execute(self.args)
                     else:
-                        with self.assertRaises((ValueError, RuntimeError)):
+                        with self.assertRaises((ValueError, RuntimeError, subprocess.SubprocessError)):
                             execute(self.args)
                 failed = self.args.output.with_name(self.args.output.name + ".failed.json")
                 if failure == "none":
@@ -139,7 +165,7 @@ class UiFramePerformanceTests(unittest.TestCase):
                     self.assertEqual(report["status"], "failed")
                     self.assertEqual(report["cleanup_ok"], failure not in ("identity", "cleanup"))
                     self.assertNotIn("frame_timings", report)
-                if failure == "identity":
+                if failure in ("identity", "driver-uninstalled"):
                     self.assertFalse(any("uninstall" in call for call in calls))
                 else:
                     self.assertTrue(any(call[-2:] == ("uninstall", PACKAGE) for call in calls))

@@ -75,7 +75,10 @@ def run_driver(flutter_root, sdk, serial, apk, response_path):
     argv = [str(dart), "--disable-dart-dev", "--packages=" + str(packages), str(snapshot),
             "--no-version-check", "drive", "--profile", "--no-pub", "--no-build",
             "--device-id=" + serial, "--use-application-binary=" + str(apk),
-            "--target=" + str(TARGET), "--driver=" + str(DRIVER), "--no-keep-app-running"]
+            # Flutter drive normally stops AND uninstalls its application.
+            # Keep ownership with this runner until the APK/UID recheck and
+            # explicit verified cleanup, including on failed driver runs.
+            "--target=" + str(TARGET), "--driver=" + str(DRIVER), "--keep-app-running"]
     try:
         # Never retain raw driver output or a VM-service authentication URI.
         result = subprocess.run(argv, cwd=ROOT, env=env, capture_output=True,

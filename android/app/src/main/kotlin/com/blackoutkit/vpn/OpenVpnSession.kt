@@ -1,5 +1,6 @@
 package com.blackoutkit.vpn
 
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -28,6 +29,8 @@ internal class OpenVpnSession(
     }
 
     private val ended = CountDownLatch(1)
+    // Coalesce state changes; callbacks never wait for queue capacity.
+    private val readinessChanges = ArrayBlockingQueue<Unit>(1)
     private val connected = AtomicBoolean(false)
     private val stopping = AtomicBoolean(false)
     private var hasConnected = false
@@ -44,6 +47,7 @@ internal class OpenVpnSession(
             } finally {
                 connected.set(false)
                 ended.countDown()
+                readinessChanges.offer(Unit)
             }
         }, "blackout-openvpn-native").apply { isDaemon = true }
 
@@ -54,6 +58,7 @@ internal class OpenVpnSession(
             if (deadlinePassed()) {
                 expired = true
                 connected.set(false)
+                readinessChanges.offer(Unit)
                 return
             }
             hasConnected = true
@@ -61,7 +66,7 @@ internal class OpenVpnSession(
         } else if (hasConnected && downSince == null) {
             downSince = now()
         }
-        connected.set(value)
+        if (connected.getAndSet(value) != value) readinessChanges.offer(Unit)
     }
 
     private fun deadlinePassed(): Boolean =
@@ -94,17 +99,31 @@ internal class OpenVpnSession(
     fun isConnected(): Boolean = link() == Link.CONNECTED
 
     fun awaitConnected(timeoutMs: Long): Boolean {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
-        while (link() == Link.RECOVERING && System.nanoTime() < deadline) {
-            ended.await(POLL_MS, TimeUnit.MILLISECONDS)
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0))
+        while (true) {
+            val remaining = deadline - System.nanoTime()
+            if (remaining <= 0) return false
+            when (link()) {
+                Link.CONNECTED -> return deadline - System.nanoTime() > 0
+                Link.ENDED -> return false
+                Link.RECOVERING -> {
+                    // Native callbacks wake us immediately. Keep a bounded
+                    // wait for external ticket invalidation, which has no
+                    // callback here. Never renew the overall deadline.
+                    readinessChanges.poll(
+                        minOf(remaining, TimeUnit.MILLISECONDS.toNanos(POLL_MS)),
+                        TimeUnit.NANOSECONDS,
+                    )
+                }
+            }
         }
-        return isConnected()
     }
 
     /** Retain ownership if native cancellation does not settle. Never close TUN underneath JNI. */
     fun stop(timeoutMs: Long) {
         stopping.set(true)
         connected.set(false)
+        readinessChanges.offer(Unit)
         backend.cancel()
         worker.join(timeoutMs)
         check(!worker.isAlive) { "OpenVPN worker cleanup pending" }

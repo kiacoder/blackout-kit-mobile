@@ -192,4 +192,169 @@ class OpenVpnSessionTest {
         }
         assertTrue(fake.released.get())
     }
+
+    private class DelayedBackend : OpenVpnSession.Backend {
+        val entered = CountDownLatch(1)
+        val finish = CountDownLatch(1)
+        lateinit var callback: (Boolean) -> Unit
+
+        override fun run(report: (Boolean) -> Unit) {
+            callback = report
+            entered.countDown()
+            finish.await()
+        }
+
+        override fun cancel() {
+            finish.countDown()
+        }
+
+        override fun release() = Unit
+    }
+
+    @Test
+    fun readinessCallbackWakesWaitingStartupAndCoalescesRepeatedEvents() {
+        val fake = DelayedBackend()
+        val session = OpenVpnSession(fake) { true }
+        val completed = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        val waiter = Thread {
+            result.set(session.awaitConnected(2000))
+            completed.countDown()
+        }
+        session.start()
+        try {
+            assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
+            waiter.start()
+            // A successful callback is observed while the native worker
+            // remains alive; no end-of-worker latch is required.
+            repeat(1000) { fake.callback(false) }
+            fake.callback(true)
+            repeat(1000) { fake.callback(true) }
+            assertTrue(completed.await(1, TimeUnit.SECONDS))
+            assertTrue(result.get())
+            assertEquals(1L, fake.finish.count)
+            fake.callback(false)
+            assertFalse(session.awaitConnected(5))
+            fake.callback(true)
+            assertTrue(session.awaitConnected(1000))
+        } finally {
+            session.stop(1000)
+            waiter.join(2000)
+        }
+    }
+
+    @Test
+    fun workerExitAndTicketCancellationSettleStartupWithoutConnectedState() {
+        for (exit in listOf(true, false)) {
+            val fake = DelayedBackend()
+            val current = AtomicBoolean(true)
+            val session = OpenVpnSession(fake, current = current::get)
+            val completed = CountDownLatch(1)
+            val result = AtomicBoolean(true)
+            val waiter = Thread {
+                result.set(session.awaitConnected(2000))
+                completed.countDown()
+            }
+            session.start()
+            try {
+                assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
+                waiter.start()
+                if (exit) fake.finish.countDown() else current.set(false)
+                assertTrue(completed.await(1, TimeUnit.SECONDS))
+                assertFalse(result.get())
+            } finally {
+                session.stop(1000)
+                waiter.join(2000)
+            }
+        }
+    }
+
+    @Test
+    fun expiredStartupBudgetCannotBeRenewedByCallbacks() {
+        val fake = DelayedBackend()
+        val session = OpenVpnSession(fake) { true }
+        session.start()
+        try {
+            assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
+            assertFalse(session.awaitConnected(5))
+            fake.callback(true)
+            assertFalse(session.awaitConnected(0))
+            assertTrue(session.awaitConnected(1000))
+        } finally {
+            session.stop(1000)
+        }
+    }
+
+
+    @Test
+    fun matchedCallbackToReadinessObservation() {
+        // This is a host observation, not a timing-sensitive pass criterion.
+        // Wait for either implementation to enter a timed wait, then issue
+        // exactly the same synthetic connection callback.
+        fun observe(eventDriven: Boolean): Long {
+            val fake = DelayedBackend()
+            val session = OpenVpnSession(fake) { true }
+            val completed = CountDownLatch(1)
+            val result = AtomicBoolean(false)
+            val returned = AtomicLong(0)
+            val legacyEnded = CountDownLatch(1)
+            val waiter = Thread {
+                val ok =
+                    if (eventDriven) {
+                        session.awaitConnected(2000)
+                    } else {
+                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                        while (session.link() == OpenVpnSession.Link.RECOVERING &&
+                            System.nanoTime() < deadline
+                        ) {
+                            legacyEnded.await(50, TimeUnit.MILLISECONDS)
+                        }
+                        session.isConnected()
+                    }
+                returned.set(System.nanoTime())
+                result.set(ok)
+                completed.countDown()
+            }
+            session.start()
+            try {
+                assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
+                waiter.start()
+                val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+                while (waiter.state != Thread.State.TIMED_WAITING &&
+                    System.nanoTime() < deadline
+                ) {
+                    Thread.sleep(1)
+                }
+                assertEquals(Thread.State.TIMED_WAITING, waiter.state)
+                val sent = System.nanoTime()
+                fake.callback(true)
+                assertTrue(completed.await(2, TimeUnit.SECONDS))
+                assertTrue(result.get())
+                return (returned.get() - sent).also { assertTrue(it >= 0) }
+            } finally {
+                session.stop(1000)
+                waiter.join(2500)
+            }
+        }
+
+        val old = mutableListOf<Long>()
+        val current = mutableListOf<Long>()
+        observe(false)
+        observe(true)
+        repeat(15) { i ->
+            if (i % 2 == 0) {
+                old.add(observe(false))
+                current.add(observe(true))
+            } else {
+                current.add(observe(true))
+                old.add(observe(false))
+            }
+        }
+        fun stats(values: List<Long>): String {
+            val sorted = values.sorted()
+            return "min_ns=${sorted.first()} median_ns=${sorted[7]} max_ns=${sorted.last()}"
+        }
+        println("OPENVPN_READINESS_HOST_OBSERVATION pairs=15 legacy ${stats(old)} current ${stats(current)}")
+    }
+
 }

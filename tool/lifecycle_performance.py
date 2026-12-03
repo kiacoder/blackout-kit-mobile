@@ -131,6 +131,55 @@ def collect_exit_history(adb, serial, package):
         return None
 
 
+def exit_record_inventory(raw, package):
+    """Recognize bounded timestamp/PID records; keep identities in memory only."""
+    if len(raw) > 262144:
+        return None
+    records = {}
+    for line in raw.splitlines():
+        if not re.search(r"\breason=", line):
+            continue
+        stamp = re.findall(
+            r"\btimestamp=([0-9]{4}-[0-9]{2}-[0-9]{2} [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})(?:\s|$)", line)
+        pid = re.findall(r"\bpid=([1-9][0-9]{0,9})(?:\s|$)", line)
+        process = re.findall(r"\bprocess=([A-Za-z0-9_.:]+)(?:\s|$)", line)
+        reason = re.findall(r"\breason=([0-9]{1,3})\s*\(([A-Z_ -]{1,48})\)", line)
+        if any(len(values) != 1 for values in (stamp, pid, process, reason)):
+            return None
+        name = process[0]
+        if name != package and not name.startswith(package + ":"):
+            return None
+        identity = (stamp[0], pid[0], name)
+        if identity in records or len(records) >= 64:
+            return None
+        records[identity] = {"reason": int(reason[0][0]),
+                             "process_scope": "main" if name == package else "secondary"}
+    return records or None
+
+
+def exit_record_delta(before, after):
+    """Newly observed records are not proof that this batch caused an exit."""
+    if before is None or after is None:
+        return None
+    overlap = before.keys() & after.keys()
+    if not overlap or any(before[key] != after[key] for key in overlap):
+        return None
+    new = [record for key, record in after.items() if key not in before]
+    return {"baseline_records": len(before), "observed_records": len(after),
+            "shared_records": len(overlap), "new_records_count": len(new),
+            "new_records": new[:8],
+            "baseline_records_missing": len(before.keys() - after.keys()),
+            "limitations": "Newly observed records, not proven exits caused by this batch."}
+
+
+def collect_exit_inventory(adb, serial, package):
+    try:
+        raw = command(adb, "-s", serial, "shell", "dumpsys", "activity", "exit-info", package, timeout=5)
+        return exit_record_inventory(raw, package)
+    except (RuntimeError, ValueError, OSError, subprocess.SubprocessError):
+        return None
+
+
 def failure_diagnostics(raw, fixture, cycles):
     failures = [match for line in raw.splitlines() if (match := FAILURE.fullmatch(line.strip()))]
     detail = None
@@ -407,6 +456,7 @@ def execute(args):
     started = False
     launch_attempted = False
     memory_evidence = getattr(args, "guest_memory_evidence", False)
+    exit_delta_evidence = getattr(args, "exit_delta_evidence", False)
     memory_samples = []
     diagnostic = None
     stage = "setup"
@@ -452,6 +502,7 @@ def execute(args):
                     force_stop()
                 if memory_evidence:
                     memory_samples.append({"completed_cycles": len(rows), "before": guest_memory(adb, serial)})
+                before_exits = collect_exit_inventory(adb, serial, package) if exit_delta_evidence else None
                 invocation = [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
                               "-e", "mode", "lifecycle", "-e", "cycles", str(cycles)]
                 if thread_audit:
@@ -467,6 +518,9 @@ def execute(args):
                     diagnostic = {"failure": None, "instrumentation": {"kind": "transport-or-deadline"},
                                   "previous_completed_batches": len(rows),
                                   "exit_reason_history": collect_exit_history(adb, serial, package)}
+                    if exit_delta_evidence:
+                        diagnostic["exit_record_delta"] = exit_record_delta(
+                            before_exits, collect_exit_inventory(adb, serial, package))
                     raise
                 try:
                     batch = parse_block(raw, args.engine, cycles)
@@ -480,6 +534,9 @@ def execute(args):
                     diagnostic = failure_diagnostics(raw, fixture, cycles)
                     diagnostic["previous_completed_batches"] = len(rows)
                     diagnostic["exit_reason_history"] = collect_exit_history(adb, serial, package)
+                    if exit_delta_evidence:
+                        diagnostic["exit_record_delta"] = exit_record_delta(
+                            before_exits, collect_exit_inventory(adb, serial, package))
                     print("LIFECYCLE_FAILURE_DIAGNOSTICS " + json.dumps(diagnostic), flush=True)
                     raise
                 rows.extend(batch)
@@ -573,6 +630,7 @@ def main():
     parser.add_argument("--thread-audit", action="store_true")
     parser.add_argument("--thread-identity-audit", action="store_true")
     parser.add_argument("--guest-memory-evidence", action="store_true")
+    parser.add_argument("--exit-delta-evidence", action="store_true")
     parser.add_argument("--engine-apk-sha256", required=True)
     parser.add_argument("--test-apk-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)

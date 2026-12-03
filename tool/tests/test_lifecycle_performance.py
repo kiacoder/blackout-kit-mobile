@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit, instrumentation_failure_summary, exit_reason_history, parse_guest_memory, remove_uncertain_fixture
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path, parse_thread_audit, instrumentation_failure_summary, exit_reason_history, parse_guest_memory, remove_uncertain_fixture, exit_record_inventory, exit_record_delta
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -384,3 +384,65 @@ class LifecyclePerformanceTest(unittest.TestCase):
             self.assertEqual(report["diagnostics"]["guest_memory_at_failure"]["MemAvailable_kib"], 100000)
             self.assertIn(("docker", "rm", "-f", owned), calls)
             self.assertFalse(any("instrument" in call for call in calls))
+
+    def test_exit_delta_requires_shared_unchanged_records(self):
+        package = "com.blackoutkit.vpn.mihomotest"
+        old = f"timestamp=2026-12-03 15:00:00.001 pid=123 process={package} reason=10 (USER REQUESTED) description=private"
+        new = f"timestamp=2026-12-03 15:00:01.001 pid=124 process={package} reason=3 (LOW_MEMORY) description=secret"
+        secondary = f"timestamp=2026-12-03 15:00:02.001 pid=125 process={package}:worker reason=6 (ANR)"
+        before = exit_record_inventory(old, package)
+        after = exit_record_inventory(chr(10).join([secondary, new, old]), package)
+        delta = exit_record_delta(before, after)
+        self.assertEqual(delta["new_records_count"], 2)
+        self.assertEqual(delta["new_records"], [
+            {"reason": 6, "process_scope": "secondary"},
+            {"reason": 3, "process_scope": "main"},
+        ])
+        self.assertEqual(delta["shared_records"], 1)
+        self.assertNotIn(package, json.dumps(delta))
+        self.assertNotIn("timestamp", json.dumps(delta))
+        self.assertNotIn("description", json.dumps(delta))
+        for bad in ("", "reason=3 (LOW_MEMORY)", old + chr(10) + old,
+                    old.replace("pid=123", "pid=zero"), old.replace(package, "unrelated"),
+                    old.replace("timestamp=", "date=")):
+            self.assertIsNone(exit_record_inventory(bad, package))
+        self.assertIsNone(exit_record_delta(before, exit_record_inventory(new, package)))
+        self.assertIsNone(exit_record_delta(before, exit_record_inventory(old.replace("10 (USER REQUESTED)", "3 (LOW_MEMORY)"), package)))
+        self.assertEqual(exit_record_delta(before, before)["new_records_count"], 0)
+
+    def test_exit_delta_opt_in_records_new_exit_on_failed_cold_batch(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run.json"
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             cycles=1, engine="mihomo", mode="cold", adb="adb",
+                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64, output=output,
+                             exit_delta_evidence=True)
+            package = "com.blackoutkit.vpn.mihomotest"
+            old = f"timestamp=2026-12-03 15:00:00.001 pid=123 process={package} reason=10 (USER REQUESTED)"
+            new = f"timestamp=2026-12-03 15:00:01.001 pid=124 process={package} reason=3 (LOW_MEMORY)"
+            invoked = False
+
+            def fake_command(*argv, **kwargs):
+                nonlocal invoked
+                if "instrument" in argv:
+                    invoked = True
+                    return "INSTRUMENTATION_RESULT: shortMsg=Process crashed.\nINSTRUMENTATION_CODE: 0"
+                if "exit-info" in argv:
+                    return new + chr(10) + old if invoked else old
+                if argv[:2] == ("docker", "logs"):
+                    return "MIHOMO_FIXTURE_READY"
+                return ""
+
+            with (patch("tool.lifecycle_performance.read", side_effect=["device", "1", "x86_64", "37", "", "", ""]),
+                  patch("tool.lifecycle_performance.verify_installed_apk"),
+                  patch("tool.lifecycle_performance.verify_package_uid", return_value=10042),
+                  patch("tool.lifecycle_performance.parse_uid_processes", return_value={}),
+                  patch("tool.lifecycle_performance.command", side_effect=fake_command),
+                  self.assertRaisesRegex(ValueError, "instrumentation did not pass")):
+                execute(args)
+            self.assertFalse(output.exists())
+            report = json.loads(failure_path(output).read_text(encoding="utf-8"))
+            self.assertEqual(report["diagnostics"]["exit_record_delta"]["new_records"],
+                             [{"reason": 3, "process_scope": "main"}])
+            self.assertTrue(report["cleanup_ok"])

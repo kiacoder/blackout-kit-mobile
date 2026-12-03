@@ -76,6 +76,14 @@ OWN_UID_EVIDENCE = re.compile(
 )
 
 
+BROKER_FIELDS = ("connections", "peer_rejected", "malformed", "denied", "io_failed",
+                 "security_failed", "accept_failed", "success")
+BROKER_EVIDENCE = re.compile(
+    r"MIHOMO_BROKER_FAILURE_EVIDENCE" + "".join(r" " + key + r"=([0-9]{1,10})" for key in BROKER_FIELDS)
+    + r" running=(true|false) alive=(true|false)"
+)
+
+
 def failure_diagnostics(raw, fixture, cycles):
     failures = [match for line in raw.splitlines() if (match := FAILURE.fullmatch(line.strip()))]
     detail = None
@@ -95,6 +103,15 @@ def failure_diagnostics(raw, fixture, cycles):
     result = {"failure": detail, "own_uid": own_uid, "fixture_counts": (
         {marker: lines.count(marker) for marker in FIXTURE_COUNTERS} if lines is not None else None
     )}
+    if own_uid is not None:
+        broker = [m for line in raw.splitlines() if (m := BROKER_EVIDENCE.fullmatch(line.strip()))]
+        if len(broker) == 1:
+            values = list(map(int, broker[0].groups()[:len(BROKER_FIELDS)]))
+            if all(0 <= v <= 2147483647 for v in values):
+                counters = dict(zip(BROKER_FIELDS, values))
+                # Counts are independent atomic snapshots, not a transactional ledger.
+                result["broker"] = {**counters, "running": broker[0].groups()[-2] == "true",
+                                    "alive": broker[0].groups()[-1] == "true"}
     if detail is not None and detail.startswith("OPENVPN_CANDIDATE_FAIL "):
         try:
             partial, _ = thread_audit_rows(raw)

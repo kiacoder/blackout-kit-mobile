@@ -37,6 +37,10 @@ final class MihomoBrokerAcceptance {
             allow.set(true);
             require(exchange(broker, 1, new FileDescriptor[]{descriptor}) == 1, "valid request after denial");
             require(calls.get() == 2 && broker.successfulRequests() == 1, "success count");
+            require(broker.diagnosticCounts().equals(
+                    "connections=6 peer_rejected=0 malformed=3 denied=1 io_failed=1"
+                            + " security_failed=0 accept_failed=0 success=1 running=true alive=true"),
+                    "bounded diagnostic counts");
         } finally {
             pipe[0].close();
             pipe[1].close();

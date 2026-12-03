@@ -35,6 +35,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     private boolean threadAudit;
     private final StringBuilder threadEvidence = new StringBuilder();
     private String bulkReport;
+    private boolean bulkResources;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
@@ -42,6 +43,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         mode = args.getString("mode", "cert");
         lifecycleCycles = args.getString("cycles");
         threadAudit = "true".equals(args.getString("threadAudit"));
+        bulkResources = "true".equals(args.getString("bulkResources"));
         start();
     }
 
@@ -267,7 +269,20 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
             }
             if ("bulk-throughput".equals(mode)) {
                 phase = "bulk-tunnel";
+                if (bulkResources) {
+                    android.util.Log.i("OpenVpnAcceptance", "OPENVPN_RESOURCE_ACTIVE_BEGIN");
+                }
                 bulkReport = OpenVpnBulkProbe.measure(context, true);
+                if (bulkResources) {
+                    long idleStart = SystemClock.elapsedRealtimeNanos();
+                    android.util.Log.i("OpenVpnAcceptance", "OPENVPN_RESOURCE_IDLE_BEGIN");
+                    SystemClock.sleep(25000);
+                    require(BlackoutVpnService.Companion.isRunning());
+                    require(!BlackoutVpnService.Companion.isTunnelHeld());
+                    require(!BlackoutVpnService.Companion.isTunnelCleanupPending());
+                    long idleEnd = SystemClock.elapsedRealtimeNanos();
+                    bulkReport += "OPENVPN_IDLE_INTERVAL start_ns=" + idleStart + " end_ns=" + idleEnd + "\n";
+                }
             }
             if (timing != null) timing.trafficReady();
             if ("handover".equals(mode)) handover(context, expectedDns);

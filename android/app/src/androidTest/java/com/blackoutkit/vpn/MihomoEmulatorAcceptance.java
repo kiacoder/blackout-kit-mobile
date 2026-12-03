@@ -188,6 +188,10 @@ public final class MihomoEmulatorAcceptance extends Instrumentation {
                                     + " held=" + BlackoutVpnService.Companion.isTunnelHeld()
                                     + " vpn_active=" + (afterHandle != 0)
                                     + " network_changed=" + (beforeHandle != afterHandle) + "\n";
+                            String broker = EngineRunner.INSTANCE.directProtectionDiagnostics();
+                            if (broker != null) {
+                                ownUidFailureEvidence += "MIHOMO_BROKER_FAILURE_EVIDENCE " + broker + "\n";
+                            }
                         } catch (RuntimeException unavailable) {
                             // Never replace the original payload failure.
                         }

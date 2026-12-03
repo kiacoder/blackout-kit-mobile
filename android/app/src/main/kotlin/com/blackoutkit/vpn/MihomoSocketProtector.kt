@@ -23,7 +23,24 @@ internal class MihomoSocketProtector(
     private val running = AtomicBoolean(true)
     private val accepted = AtomicInteger(0)
 
+    private val connections = AtomicInteger(0)
+    private val peerRejected = AtomicInteger(0)
+    private val malformed = AtomicInteger(0)
+    private val denied = AtomicInteger(0)
+    private val ioFailed = AtomicInteger(0)
+    private val securityFailed = AtomicInteger(0)
+    private val acceptFailed = AtomicInteger(0)
+
     fun successfulRequests(): Int = accepted.get()
+
+    // Fixed numeric diagnostics for the private acceptance harness. Never
+    // include descriptor values, credentials, peer IDs or socket addresses.
+    fun diagnosticCounts(): String =
+        "connections=${connections.get()} peer_rejected=${peerRejected.get()}" +
+            " malformed=${malformed.get()} denied=${denied.get()}" +
+            " io_failed=${ioFailed.get()} security_failed=${securityFailed.get()}" +
+            " accept_failed=${acceptFailed.get()} success=${accepted.get()}" +
+            " running=${running.get()} alive=${worker.isAlive}"
 
     private val worker =
         Thread(::serve, "mihomo-socket-protect").apply {
@@ -36,27 +53,41 @@ internal class MihomoSocketProtector(
             try {
                 server.accept().use(::handleIfRunning)
             } catch (_: IOException) {
-                if (running.get()) running.set(false)
+                if (running.getAndSet(false)) acceptFailed.incrementAndGet()
             }
         }
     }
 
     private fun handleIfRunning(socket: LocalSocket) {
-        if (running.get()) handle(socket)
+        if (running.get()) {
+            connections.incrementAndGet()
+            handle(socket)
+        }
     }
 
     private fun handle(socket: LocalSocket) {
         try {
             socket.soTimeout = REQUEST_TIMEOUT_MS
-            if (socket.peerCredentials.uid != Process.myUid()) return
+            if (socket.peerCredentials.uid != Process.myUid()) {
+                peerRejected.incrementAndGet()
+                return
+            }
             val request = socket.inputStream.read()
             val descriptors = socket.ancillaryFileDescriptors.orEmpty()
             try {
+                val valid = request == REQUEST && descriptors.size == 1
                 val protected =
-                    request == REQUEST &&
-                        descriptors.size == 1 &&
+                    if (valid) {
                         ParcelFileDescriptor.dup(descriptors.single()).use { protectSocket(it.fd) }
-                if (protected) accepted.incrementAndGet()
+                    } else {
+                        malformed.incrementAndGet()
+                        false
+                    }
+                if (protected) {
+                    accepted.incrementAndGet()
+                } else if (valid) {
+                    denied.incrementAndGet()
+                }
                 socket.outputStream.write(if (protected) ACK else 0)
             } finally {
                 descriptors.forEach { descriptor ->
@@ -64,8 +95,10 @@ internal class MihomoSocketProtector(
                 }
             }
         } catch (_: IOException) {
+            ioFailed.incrementAndGet()
             // Missing acknowledgement causes the native dial to fail closed.
         } catch (_: SecurityException) {
+            securityFailed.incrementAndGet()
             // No fallback to an unprotected socket.
         }
     }

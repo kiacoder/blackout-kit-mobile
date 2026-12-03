@@ -192,3 +192,16 @@ class LifecyclePerformanceTest(unittest.TestCase):
                           "last_median": 23, "delta": 4})
         self.assertNotIn("warm_trend", summary(rows[:-1], "warm")["threads"])
         self.assertNotIn("warm_trend", summary(rows, "cold")["threads"])
+
+    def test_broker_counters_only_with_valid_own_uid_failure(self):
+        failure = ("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads type=PayloadFailure"
+                   " stage=ipv4-tcp-read category=SocketException errno=-1 cycle=1")
+        own = ("MIHOMO_OWN_UID_FAILURE_EVIDENCE protected_before=0 protected_after=0"
+               " running=true held=false vpn_active=true network_changed=false")
+        broker = ("MIHOMO_BROKER_FAILURE_EVIDENCE connections=1 peer_rejected=0 malformed=0"
+                  " denied=1 io_failed=0 security_failed=0 accept_failed=0 success=0 running=true alive=true")
+        raw = chr(10).join([failure, own, broker])
+        self.assertEqual(failure_diagnostics(raw, None, 1)["broker"]["denied"], 1)
+        for bad in (raw + chr(10) + broker, raw + " secret", raw.replace("denied=1", "denied=9999999999"),
+                    chr(10).join([failure, broker])):
+            self.assertNotIn("broker", failure_diagnostics(bad, None, 1))

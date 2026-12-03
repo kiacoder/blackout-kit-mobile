@@ -59,7 +59,8 @@ final class OpenVpnBulkProbe {
                 }
                 report.append("OPENVPN_BULK_SAMPLE mode=").append(tunneled ? "tunnel" : "direct")
                         .append(" bytes=8388608 connect_ns=").append(ready - started)
-                        .append(" echo_ns=").append(end - ready).append("\n");
+                        .append(" echo_ns=").append(end - ready)
+                        .append(" start_ns=").append(ready).append(" end_ns=").append(end).append("\n");
             }
         }
         return report.toString();

@@ -159,6 +159,9 @@ object EngineRunner {
         get() =
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.successfulRequests() ?: 0 else 0
 
+    fun directProtectionDiagnostics(): String? =
+        if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.diagnosticCounts() else null
+
     fun start(
         context: Context,
         tunFd: Int,

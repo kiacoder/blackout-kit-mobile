@@ -8,7 +8,7 @@ import threading
 import unittest
 
 from tool.openvpn_bulk_fixture import CHUNK, CHUNKS, echo_workload, exact
-from tool.openvpn_bulk_report import validate
+from tool.openvpn_bulk_report import validate, summarize_resources
 from tool.openvpn_bulk_performance import execute
 
 
@@ -128,3 +128,25 @@ class OpenVpnBulkReportTests(unittest.TestCase):
             with patch("tool.openvpn_bulk_performance.read") as reader, self.assertRaises(ValueError):
                 execute(args)
             reader.assert_not_called()
+
+    def test_resources_require_enclosed_windows_and_three_samples(self):
+        raw, logs = evidence()
+        for i in range(6):
+            start = (i + 1) * 10000000000
+            raw[i] += f" start_ns={start} end_ns={start + 2000000000}"
+        raw.insert(-2, "OPENVPN_IDLE_INTERVAL start_ns=63000000000 end_ns=89000000000")
+        report = validate(chr(10).join(raw), chr(10).join(logs))
+        rows = []
+        for start in (40000000000, 50000000000, 60000000000, 64000000000, 68000000000, 72000000000):
+            rows.append({"sample_start_ns": start, "sample_end_ns": start+2000000000,
+                         "cpu_start_ns": start, "cpu_end_ns": start+2000000000,
+                         "inventory_stable": True, "process_count": 1,
+                         "pss_kib": 100000, "cpu_percent": 5.0})
+        result = summarize_resources(report, rows)
+        self.assertEqual(result["active_cpu_percent_one_core"]["median"], 5.0)
+        self.assertEqual(result["idle_pss_kib"]["median"], 100000)
+        self.assertEqual(result["idle_cpu_percent_one_core"]["median"], 5.0)
+        self.assertIsNone(summarize_resources(report, rows[:2])["active_cpu_percent_one_core"]["median"])
+        rows[0]["cpu_end_ns"] += 1
+        with self.assertRaises(ValueError):
+            summarize_resources(report, rows)

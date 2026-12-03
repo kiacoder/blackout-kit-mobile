@@ -6,17 +6,38 @@ import json
 import re
 import subprocess
 import tempfile
+import threading
 import time
 import uuid
 from pathlib import Path
 
-from tool.device_metrics import read, verify_installed_apk, verify_package_uid, parse_uid_processes
+from tool.device_metrics import (read, verify_installed_apk, verify_package_uid, parse_uid_processes,
+                                 sample_uid, device_uptime_ns)
 from tool.lifecycle_performance import command, publish_report, failure_path, failure_diagnostics
-from tool.openvpn_bulk_report import validate
+from tool.openvpn_bulk_report import validate, summarize_resources
 
 PACKAGE = "com.blackoutkit.vpn.openvpntest"
 TEST_PACKAGE = PACKAGE + ".test"
 RUNNER = TEST_PACKAGE + "/com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
+
+
+def capture_resources(adb, serial, uid, stopped, records):
+    # The outer bounds include memory sampling and inventory checks. CPU
+    # windows have their own narrower conservative boot-time bounds.
+    for _ in range(120):
+        if stopped.is_set():
+            break
+        try:
+            start = device_uptime_ns(adb, serial)
+            row = sample_uid(adb, serial, uid, cpu_method="top-window", capture_cpu_window=True)
+            end = device_uptime_ns(adb, serial) + 10000000
+            records.append({key: row.get(key) for key in (
+                "pss_kib", "cpu_percent", "process_count", "inventory_stable", "cpu_start_ns", "cpu_end_ns"
+            )} | {"sample_start_ns": start, "sample_end_ns": end})
+        except (ValueError, OSError, subprocess.SubprocessError):
+            # Missing measurement is not a zero reading.
+            pass
+        stopped.wait(.25)
 
 
 def execute(args):
@@ -75,11 +96,30 @@ def execute(args):
                 raise ValueError("Synthetic profile size invalid")
             profile = base64.b64encode(data).decode("ascii")
             stage = "instrumentation"
-            raw = command(adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
-                          "-e", "mode", "bulk-throughput", "-e", "fixture", profile, RUNNER, timeout=360)
+            invocation = [adb, "-s", serial, "shell", "am", "instrument", "-w", "-r",
+                          "-e", "mode", "bulk-throughput", "-e", "fixture", profile]
+            resources = getattr(args, "resources", False)
+            records = []
+            stopped = threading.Event()
+            sampler = None
+            if resources:
+                invocation += ["-e", "bulkResources", "true"]
+                sampler = threading.Thread(target=capture_resources,
+                                           args=(adb, serial, uid, stopped, records))
+                sampler.start()
+            try:
+                raw = command(*invocation, RUNNER, timeout=420 if resources else 360)
+            finally:
+                stopped.set()
+                if sampler is not None:
+                    sampler.join()
             fixture = command("docker", "logs", name)
             stage = "validate"
             report = validate(raw, fixture)
+            if resources:
+                report["resources"] = summarize_resources(report, records)
+                report["resource_samples"] = records
+                report["limitations"] += " Concurrent UID sampling adds overhead; no battery or power claim."
             stage = "identity-recheck"
             verify_installed_apk(adb, serial, PACKAGE, engine_hash)
             verify_installed_apk(adb, serial, TEST_PACKAGE, test_hash)
@@ -130,6 +170,7 @@ def main():
     parser.add_argument("--engine-apk-sha256", required=True)
     parser.add_argument("--test-apk-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--resources", action="store_true")
     execute(parser.parse_args())
 
 

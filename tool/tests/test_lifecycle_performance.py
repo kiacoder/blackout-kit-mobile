@@ -170,6 +170,32 @@ class LifecyclePerformanceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 parse_thread_audit(chr(10).join(bad), 3)
 
+    def test_thread_identity_audit_counts_and_schema(self):
+        rows = fixture(3, "openvpn")
+        def audit(stage, retained=18, new=1, prior=18, other=1):
+            return ("BLACKOUT_THREAD_AUDIT stage=" + stage + " total=19 vpn_worker=0 "
+                    "session_executor=1 binder=5 runtime=7 main=1 other=5"
+                    f" baseline_retained={retained} new_since_baseline={new}"
+                    f" previous_retained={prior} new_other={other}")
+        lines = [audit("baseline", 19, 0, 19, 0), rows[0], audit("first"),
+                 rows[1], rows[2], audit("final"), audit("settled_5s"),
+                 audit("settled_30s"), *rows[3:]]
+        raw = chr(10).join(lines)
+        result = parse_thread_audit(raw, 3, require_identity=True)
+        self.assertEqual(result["final"]["new_other"], 1)
+        for bad in (raw.replace("new_since_baseline=1", "new_since_baseline=2"),
+                    raw.replace("previous_retained=18", "previous_retained=20"),
+                    raw.replace("new_other=1", "new_other=2"),
+                    raw.replace("baseline_retained=19 new_since_baseline=0 previous_retained=19 new_other=0",
+                                "baseline_retained=18 new_since_baseline=1 previous_retained=19 new_other=0"),
+                    raw.replace(" baseline_retained=18 new_since_baseline=1 previous_retained=18 new_other=1", "", 1)):
+            with self.assertRaises(ValueError):
+                parse_thread_audit(bad, 3, require_identity=True)
+        legacy = chr(10).join(line.split(" baseline_retained=")[0] for line in lines)
+        with self.assertRaises(ValueError):
+            parse_thread_audit(legacy, 3, require_identity=True)
+        self.assertNotIn("new_other", parse_thread_audit(legacy, 3)["final"])
+
     def test_partial_thread_snapshots_only_in_failure_diagnostics(self):
         raw = ("OPENVPN_CANDIDATE_FAIL phase=tcp type=ConnectException cycle=4"
                + chr(10) + "BLACKOUT_THREAD_AUDIT stage=baseline total=19 vpn_worker=0 "

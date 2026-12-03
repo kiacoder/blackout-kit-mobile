@@ -7,6 +7,8 @@ import java.io.File;
 import java.io.FileReader;
 import java.io.IOException;
 import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Map;
 
 /** Private instrumentation: aggregate own-process thread classes, never names or IDs. */
 final class LifecycleThreadAudit {
@@ -29,9 +31,10 @@ final class LifecycleThreadAudit {
     private static int category(String name) {
         // Linux comm is truncated at 15 bytes. These prefixes match the
         // explicitly named application workers, not arbitrary thread names.
-        if (name.startsWith("blackout-openvp")) return 0;
-        if (name.startsWith("blackout-vpn-se")) return 1;
-        if (name.startsWith("Binder:") || name.startsWith("HwBinder:")) return 2;
+        if (name.startsWith("blackout-openvp") || name.equals("-openvpn-native")) return 0;
+        if (name.startsWith("blackout-vpn-se") || name.equals("out-vpn-session")) return 1;
+        if (name.startsWith("Binder:") || name.startsWith("HwBinder:")
+                || name.startsWith("binder:") || name.startsWith("hwbinder:")) return 2;
         if (name.startsWith("Jit thread pool") || name.startsWith("HeapTaskDaemon")
                 || name.startsWith("ReferenceQueueD") || name.startsWith("FinalizerDaemon")
                 || name.startsWith("FinalizerWatchd") || name.startsWith("Signal Catcher")
@@ -41,19 +44,40 @@ final class LifecycleThreadAudit {
         return 5;
     }
 
-    static String snapshot(String stage) throws IOException {
+    private static String identity(String tid) throws IOException {
+        try (BufferedReader reader = new BufferedReader(
+                new FileReader("/proc/self/task/" + tid + "/stat"))) {
+            String stat = reader.readLine();
+            if (stat == null || stat.length() > 4096) throw new IOException("Task stat unavailable");
+            try {
+                return LifecycleThreadIdentity.identity(tid, stat);
+            } catch (IllegalArgumentException invalid) {
+                throw new IOException("Task identity unavailable");
+            }
+        }
+    }
+
+    static String snapshot(String stage, LifecycleThreadIdentity audit) throws IOException {
         // A disappearing thread invalidates a snapshot. Retry only the
         // inventory observation, never a connection or payload check.
         for (int attempt = 0; attempt < 3; attempt++) {
             try {
                 String[] ids = inventory();
                 int[] counts = new int[CLASSES.length];
+                Map<String, Integer> identities = new HashMap<>();
                 for (String id : ids) {
+                    String before = audit == null ? null : identity(id);
                     try (BufferedReader reader = new BufferedReader(
                             new FileReader("/proc/self/task/" + id + "/comm"))) {
                         String name = reader.readLine();
                         if (name == null || name.isEmpty()) throw new IOException("Thread name unavailable");
-                        counts[id.equals(Integer.toString(Process.myPid())) ? 4 : category(name)]++;
+                        int kind = id.equals(Integer.toString(Process.myPid())) ? 4 : category(name);
+                        counts[kind]++;
+                        if (audit != null) {
+                            if (!before.equals(identity(id)) || identities.put(before, kind) != null) {
+                                throw new IOException("Thread identity changed");
+                            }
+                        }
                     }
                 }
                 if (!Arrays.equals(ids, inventory())) throw new IOException("Thread inventory changed");
@@ -62,6 +86,7 @@ final class LifecycleThreadAudit {
                 for (int i = 0; i < CLASSES.length; i++) {
                     row.append(" ").append(CLASSES[i]).append("=").append(counts[i]);
                 }
+                if (audit != null) row.append(audit.observe(identities));
                 return row.append("\n").toString();
             } catch (IOException changed) {
                 if (attempt == 2) throw changed;

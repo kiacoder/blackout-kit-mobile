@@ -33,6 +33,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     private String lifecycleCycles;
     private int lifecycleCycle;
     private boolean threadAudit;
+    private LifecycleThreadIdentity threadIdentityAudit;
     private final StringBuilder threadEvidence = new StringBuilder();
     private String bulkReport;
     private boolean bulkResources;
@@ -43,6 +44,9 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
         mode = args.getString("mode", "cert");
         lifecycleCycles = args.getString("cycles");
         threadAudit = "true".equals(args.getString("threadAudit"));
+        if (threadAudit && "true".equals(args.getString("threadIdentityAudit"))) {
+            threadIdentityAudit = new LifecycleThreadIdentity();
+        }
         bulkResources = "true".equals(args.getString("bulkResources"));
         start();
     }
@@ -140,7 +144,7 @@ public final class OpenVpnCandidateAcceptance extends Instrumentation {
     }
 
     private void appendThreadAudit(StringBuilder report, String stage) throws java.io.IOException {
-        String snapshot = LifecycleThreadAudit.snapshot(stage);
+        String snapshot = LifecycleThreadAudit.snapshot(stage, threadIdentityAudit);
         report.append(snapshot);
         threadEvidence.append(snapshot);
     }

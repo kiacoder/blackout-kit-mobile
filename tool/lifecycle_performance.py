@@ -182,9 +182,11 @@ def failure_diagnostics(raw, fixture, cycles):
 
 THREAD_STAGES = ("baseline", "first", "final", "settled_5s", "settled_30s")
 THREAD_CLASSES = ("vpn_worker", "session_executor", "binder", "runtime", "main", "other")
+THREAD_IDENTITY_FIELDS = ("baseline_retained", "new_since_baseline", "previous_retained", "new_other")
 THREAD_ROW = re.compile(
     r"BLACKOUT_THREAD_AUDIT stage=([a-z0-9_]+) total=([1-9][0-9]{0,3})"
     + "".join(r" " + key + r"=(0|[1-9][0-9]{0,3})" for key in THREAD_CLASSES)
+    + "(?:" + "".join(r" " + key + r"=(0|[1-9][0-9]{0,3})" for key in THREAD_IDENTITY_FIELDS) + ")?"
 )
 
 
@@ -193,6 +195,7 @@ def thread_audit_rows(raw):
     lines = [line.strip() for line in raw.splitlines()]
     result = {}
     locations = []
+    identity_mode = None
     for index, line in enumerate(lines):
         if not line.startswith("BLACKOUT_THREAD_AUDIT"):
             continue
@@ -200,20 +203,36 @@ def thread_audit_rows(raw):
         if not match or len(result) >= len(THREAD_STAGES) or match[1] != THREAD_STAGES[len(result)]:
             raise ValueError("Invalid thread audit inventory")
         total = int(match[2])
-        counts = dict(zip(THREAD_CLASSES, map(int, match.groups()[2:])))
+        counts = dict(zip(THREAD_CLASSES, map(int, match.groups()[2:2+len(THREAD_CLASSES)])))
         if total > 1024 or sum(counts.values()) != total:
             raise ValueError("Invalid thread audit counts")
+        extra = match.groups()[2+len(THREAD_CLASSES):]
+        has_identity = extra[0] is not None
+        if identity_mode is not None and identity_mode != has_identity:
+            raise ValueError("Mixed thread audit schemas")
+        identity_mode = has_identity
+        if has_identity:
+            retained, new, previous, other = map(int, extra)
+            base_total = result.get("baseline", {"total": total})["total"]
+            prior_total = next(reversed(result.values()))["total"] if result else total
+            if (retained + new != total or retained > base_total
+                    or previous > min(total, prior_total) or other > min(new, counts["other"])
+                    or (not result and (retained != total or previous != total or new != 0))):
+                raise ValueError("Invalid thread identity counts")
+            counts.update(zip(THREAD_IDENTITY_FIELDS, (retained, new, previous, other)))
         result[match[1]] = {"total": total, **counts}
         locations.append(index)
     return result, locations
 
 
-def parse_thread_audit(raw, cycles):
+def parse_thread_audit(raw, cycles, require_identity=False):
     """Require the complete ordered inventory within successful lifecycle output."""
     lines = [line.strip() for line in raw.splitlines()]
     result, locations = thread_audit_rows(raw)
     if tuple(result) != THREAD_STAGES:
         raise ValueError("Incomplete thread audit")
+    if require_identity and "baseline_retained" not in result["baseline"]:
+        raise ValueError("Thread identity evidence required")
     sample_positions = [i for i, line in enumerate(lines) if line.startswith("BLACKOUT_LIFECYCLE_SAMPLE")]
     if (len(sample_positions) != cycles or not locations[0] < sample_positions[0] < locations[1]
             < sample_positions[1] <= sample_positions[-1] < locations[2]
@@ -352,6 +371,9 @@ def execute(args):
             or not args.output.parent.is_dir()):
         raise ValueError("Require disposable emulator, exact APK hashes, 1-100 cycles and new report path")
     thread_audit = getattr(args, "thread_audit", False)
+    thread_identity = getattr(args, "thread_identity_audit", False)
+    if thread_identity and not thread_audit:
+        raise ValueError("Thread identity audit requires thread audit")
     if thread_audit and (args.engine != "openvpn" or args.mode != "warm" or args.cycles < 3):
         raise ValueError("Thread audit requires OpenVPN warm mode with 3-100 cycles")
     adb, serial = args.adb, args.serial
@@ -434,6 +456,8 @@ def execute(args):
                               "-e", "mode", "lifecycle", "-e", "cycles", str(cycles)]
                 if thread_audit:
                     invocation += ["-e", "threadAudit", "true"]
+                if thread_identity:
+                    invocation += ["-e", "threadIdentityAudit", "true"]
                 if profile:
                     invocation += ["-e", "fixture", profile]
                 invocation += [test_package + "/com.blackoutkit.vpn." + RUNNERS[args.engine]]
@@ -447,7 +471,7 @@ def execute(args):
                 try:
                     batch = parse_block(raw, args.engine, cycles)
                     if thread_audit:
-                        thread_observations = parse_thread_audit(raw, cycles)
+                        thread_observations = parse_thread_audit(raw, cycles, require_identity=thread_identity)
                 except ValueError:
                     try:
                         fixture = command("docker", "logs", name) if args.engine == "mihomo" else None
@@ -547,6 +571,7 @@ def main():
     parser.add_argument("--mode", choices=("cold", "warm"), required=True)
     parser.add_argument("--cycles", type=int, required=True)
     parser.add_argument("--thread-audit", action="store_true")
+    parser.add_argument("--thread-identity-audit", action="store_true")
     parser.add_argument("--guest-memory-evidence", action="store_true")
     parser.add_argument("--engine-apk-sha256", required=True)
     parser.add_argument("--test-apk-sha256", required=True)

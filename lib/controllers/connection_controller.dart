@@ -15,6 +15,7 @@ import '../models/openvpn_profile.dart';
 import '../services/openvpn_credentials.dart';
 import '../widgets/openvpn_credentials_dialog.dart';
 import '../models/test_result.dart';
+import '../models/scan_batch_index.dart';
 import '../services/localization_service.dart';
 import '../models/vpn_session_options.dart';
 import '../services/vpn_service.dart';
@@ -924,30 +925,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         };
         final attemptLimit = candidateLimit.clamp(1, working.length);
         final preferred = settings.preferredProtocol.value.toLowerCase();
-        working.sort((a, b) {
-          int probeRank(TestResult result) => switch (result.status) {
-                TestStatus.success => 0,
-                TestStatus.notTested => 1,
-                TestStatus.timeout || TestStatus.failed => 2,
-                TestStatus.testing => 3,
-              };
-          final statusOrder = probeRank(a).compareTo(probeRank(b));
-          if (statusOrder != 0) return statusOrder;
-          final ca = batch.firstWhereOrNull((c) => c.getHash() == a.configHash);
-          final cb = batch.firstWhereOrNull((c) => c.getHash() == b.configHash);
-          final aPreferred = preferred.isNotEmpty &&
-              preferred != 'auto' &&
-              ca?.protocol.toLowerCase() == preferred;
-          final bPreferred = preferred.isNotEmpty &&
-              preferred != 'auto' &&
-              cb?.protocol.toLowerCase() == preferred;
-          if (aPreferred != bPreferred) return aPreferred ? -1 : 1;
-          final latencyOrder =
-              (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30);
-          if (latencyOrder != 0) return latencyOrder;
-          return (cachedResults[a.configHash]?.latencyMs ?? 1 << 30)
-              .compareTo(cachedResults[b.configHash]?.latencyMs ?? 1 << 30);
-        });
+        final batchIndexByHash = ScanBatchIndex(batch);
+        batchIndexByHash.sortForAttempts(working, cachedResults, preferred);
 
         // One VPN session at a time: each candidate is genuinely connected,
         // traffic is checked through the established tunnel, then a rejected
@@ -961,8 +940,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
           final absoluteIndex = batchStart + attempt;
           _resumeCursor = absoluteIndex;
           final result = working[attempt];
-          final config =
-              batch.firstWhereOrNull((c) => c.getHash() == result.configHash);
+          final config = batchIndexByHash[result.configHash];
           if (config == null) continue;
           _clearRecoveryState();
           candidateConfig.value = config;
@@ -1043,8 +1021,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
             state.value = ConnectionState.connected;
             lastKnownWorkingConfig.value = config;
             _resumeQueue = [
-              ...working.skip(attempt + 1).map((candidate) => batch.firstWhere(
-                  (entry) => entry.getHash() == candidate.configHash)),
+              ...working.skip(attempt + 1).map(
+                  (candidate) => batchIndexByHash[candidate.configHash]!),
               ...toScan.skip(batchStart + batch.length),
             ];
             // The retained queue now starts with the first untried config.

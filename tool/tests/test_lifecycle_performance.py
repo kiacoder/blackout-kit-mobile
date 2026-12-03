@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics
+from tool.lifecycle_performance import parse_block, summary, publish_report, execute, failure_diagnostics, failure_path
 
 
 def fixture(cycles=3, engine="mihomo"):
@@ -84,3 +84,55 @@ class LifecyclePerformanceTest(unittest.TestCase):
         self.assertIsNone(failure_diagnostics(line + " secret", fixture, 31)["failure"])
 
         self.assertIsNone(failure_diagnostics(line, None, 31)["fixture_counts"])
+
+    def test_failed_report_path_is_distinct_and_exclusive(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run.json"
+            failed = failure_path(output)
+            self.assertNotEqual(output, failed)
+            publish_report(failed, {"status": "failed"})
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             cycles=3, engine_apk_sha256="a"*64, test_apk_sha256="b"*64,
+                             output=output)
+            with patch("tool.lifecycle_performance.read") as reader, self.assertRaises(ValueError):
+                execute(args)
+            reader.assert_not_called()
+            self.assertFalse(output.exists())
+            self.assertEqual(json.loads(failed.read_text(encoding="utf-8")), {"status": "failed"})
+
+    def test_failed_runtime_persists_diagnostics_after_cleanup(self):
+        from argparse import Namespace
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "run.json"
+            args = Namespace(disposable_emulator=True, serial="emulator-5554",
+                             cycles=3, engine="mihomo", mode="warm", adb="adb",
+                             engine_apk_sha256="a"*64, test_apk_sha256="b"*64,
+                             output=output)
+            failure = ("MIHOMO_ANDROID_SERVICE_FAIL phase=own-uid-payloads type=PayloadFailure"
+                       " stage=ipv4-tcp-read category=SocketException errno=-1 cycle=2")
+            calls = []
+            def fake_command(*argv, **kwargs):
+                calls.append(argv)
+                if "instrument" in argv:
+                    return failure + chr(10) + "INSTRUMENTATION_CODE: 0"
+                if argv[:2] == ("docker", "logs"):
+                    return "MIHOMO_FIXTURE_READY" + chr(10) + "TCP_FIXTURE_PASS"
+                return ""
+            with (patch("tool.lifecycle_performance.read", side_effect=["device", "1", "x86_64", "37", "", ""]),
+                  patch("tool.lifecycle_performance.verify_installed_apk"),
+                  patch("tool.lifecycle_performance.verify_package_uid", return_value=10042),
+                  patch("tool.lifecycle_performance.parse_uid_processes", return_value={}),
+                  patch("tool.lifecycle_performance.command", side_effect=fake_command),
+                  self.assertRaisesRegex(ValueError, "instrumentation did not pass")):
+                execute(args)
+            report = json.loads(failure_path(output).read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "failed")
+            self.assertEqual(report["stage"], "instrumentation")
+            self.assertTrue(report["cleanup_ok"])
+            self.assertEqual(report["verified_completed_cycles"], 0)
+            self.assertEqual(report["diagnostics"]["failure"], failure)
+            self.assertEqual(report["diagnostics"]["fixture_counts"]["TCP_FIXTURE_PASS"], 1)
+            self.assertFalse(output.exists())
+            self.assertTrue(any(call[:2] == ("docker", "stop") for call in calls))
+            self.assertTrue(any(call[-2:] == ("ACTIVATE_VPN", "default") for call in calls))

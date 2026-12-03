@@ -136,12 +136,17 @@ def publish_report(path, report):
         temporary.unlink(missing_ok=True)
 
 
+def failure_path(output):
+    return output.with_name(output.name + ".failed.json")
+
+
 def execute(args):
     if (not args.disposable_emulator or not re.fullmatch(r"emulator-[0-9]+", args.serial)
             or not 1 <= args.cycles <= 100
             or not all(re.fullmatch(r"[a-fA-F0-9]{64}", digest)
                        for digest in (args.engine_apk_sha256, args.test_apk_sha256))
-            or args.output.exists() or not args.output.parent.is_dir()):
+            or args.output.exists() or failure_path(args.output).exists()
+            or not args.output.parent.is_dir()):
         raise ValueError("Require disposable emulator, exact APK hashes, 1-100 cycles and new report path")
     adb, serial = args.adb, args.serial
     package = PACKAGES[args.engine]
@@ -171,6 +176,8 @@ def execute(args):
     cleanup_ok = True
     consent_attempted = False
     started = False
+    diagnostic = None
+    stage = "setup"
     with tempfile.TemporaryDirectory(prefix="bk-lifecycle-") as directory:
         try:
             force_stop()
@@ -204,6 +211,7 @@ def execute(args):
                 if not 0 < len(data) <= 65536:
                     raise ValueError("Synthetic profile size invalid")
                 profile = base64.b64encode(data).decode("ascii")
+            stage = "instrumentation"
             batches = [1] * args.cycles if args.mode == "cold" else [args.cycles]
             for cycles in batches:
                 if args.mode == "cold":
@@ -228,6 +236,7 @@ def execute(args):
                 rows.extend(batch)
                 evidence.append(hashlib.sha256(raw.encode("utf-8")).hexdigest())
                 print(f"LIFECYCLE_PROGRESS {len(rows)}/{args.cycles}", flush=True)
+            stage = "fixture-inventory"
             if args.engine == "mihomo":
                 fixture_lines = command("docker", "logs", name).splitlines()
                 if any(fixture_lines.count(f"{protocol}_FIXTURE_PASS") != args.cycles for protocol in PROTOCOLS):
@@ -236,10 +245,17 @@ def execute(args):
                 # A fixture cannot silently expire or be replaced mid-series.
                 if ready not in command("docker", "logs", name).splitlines():
                     raise ValueError("OpenVPN fixture evidence unavailable")
+            stage = "identity-recheck"
             verify_installed_apk(adb, serial, package, engine_hash)
             verify_installed_apk(adb, serial, test_package, test_hash)
             if verify_package_uid(adb, serial, package) != uid:
                 raise ValueError("Package identity changed")
+            stage = "cleanup"
+        except (ValueError, RuntimeError, subprocess.SubprocessError, OSError):
+            if diagnostic is None:
+                diagnostic = {"failure": None, "fixture_counts": None,
+                              "previous_completed_batches": len(rows)}
+            raise
         finally:
             actions = [force_stop]
             if consent_attempted:
@@ -252,6 +268,20 @@ def execute(args):
                 except (ValueError, RuntimeError, subprocess.SubprocessError, OSError):
                     cleanup_ok = False
                     print("LIFECYCLE_CLEANUP_INCOMPLETE", flush=True)
+            if diagnostic is not None or not cleanup_ok:
+                failure_report = {
+                    "status": "failed", "engine": args.engine, "mode": args.mode,
+                    "requested_cycles": args.cycles, "stage": stage,
+                    "engine_apk_sha256": engine_hash, "test_apk_sha256": test_hash,
+                    "cleanup_ok": cleanup_ok, "verified_completed_cycles": len(rows),
+                    "diagnostics": diagnostic,
+                    "scope": "failed synthetic lifecycle attempt; not acceptance evidence",
+                }
+                try:
+                    publish_report(failure_path(args.output), failure_report)
+                except (ValueError, OSError):
+                    # Do not mask the original failure or publish a pass.
+                    print("LIFECYCLE_FAILURE_REPORT_UNAVAILABLE", flush=True)
         if not cleanup_ok or len(rows) != args.cycles:
             raise ValueError("Lifecycle acceptance incomplete")
         report = {

@@ -178,8 +178,8 @@ jobs:
 
   # The iOS sources. Needs a macOS runner plus the Libbox framework and a full
   # `flutter build ios` — roughly 15 minutes at 10x the minute cost of Linux.
-  # Weekly and on demand only: scanning a compile-only target should not tax
-  # every commit.
+  # Run for PRs that change iOS build inputs, plus weekly and manual full scans;
+  # dependency-only PRs keep their Linux CodeQL coverage without this macOS build.
   #
   # A separate job rather than a matrix entry: `matrix` is not available in a
   # job-level `if`, so the push gate has to be decided without it.

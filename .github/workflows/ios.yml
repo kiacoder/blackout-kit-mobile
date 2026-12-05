@@ -138,14 +138,6 @@ jobs:
           path: /tmp/libbox-iface
           if-no-files-found: ignore
 
-      - name: Typecheck extension Swift (full diagnostics)
-        if: always()
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          FW=$(find ios/Frameworks/Libbox.xcframework -name 'Libbox.framework' | head -1)
-          xcrun swiftc -typecheck             -sdk $(xcrun --sdk iphonesimulator --show-sdk-path)             -target arm64-apple-ios13.0-simulator             -F "$(dirname "$FW")"             ios/BlackoutTunnel/PacketTunnelProvider.swift 2>&1 | head -80 || true
-
       - name: Build iOS (device, no codesign)
         # Use xcodebuild directly so CodeQL's Swift tracer observes swiftc.
         # Flutter's XCBBuildService daemon does not inherit CodeQL's shimmed

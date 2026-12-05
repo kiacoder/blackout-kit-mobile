@@ -97,8 +97,11 @@ jobs:
       - name: Get Flutter dependencies
         run: flutter pub get --enforce-lockfile
 
-      - name: Dart analyze + tests (manual / uncovered PR targets)
-        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && github.base_ref != 'docs/release-catalog-refresh')
+      # Every PR runs the canonical Linux test workflow. Keep this macOS
+      # lane focused on the iOS device build and Swift CodeQL; manual runs
+      # still execute Dart analysis and unit tests as an end-to-end check.
+      - name: Dart analyze + tests (manual validation)
+        if: github.event_name == 'workflow_dispatch'
         run: |
           flutter analyze
           flutter test

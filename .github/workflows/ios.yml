@@ -20,7 +20,6 @@ on:
     paths:
       - 'ios/**'
       - 'lib/**'
-      - '.github/workflows/ios.yml'
       - 'tool/build_libbox.sh'
       - 'pubspec.yaml'
       - 'pubspec.lock'

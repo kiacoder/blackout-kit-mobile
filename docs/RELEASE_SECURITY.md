@@ -266,3 +266,17 @@ success and cancellation. Android device/OEM acceptance is deferred by the
 maintainer, not marked passed. System TLS trust policy remains intentionally
 unpinned for dynamic or third-party diagnostic destinations; documented
 review and scanner exceptions are distinct from vulnerability fixes.
+
+### Native Rust dependency policy update (2026-12-05)
+
+The native core no longer declares BoringTun as a dependency. The current
+outbound dispatcher explicitly refuses WireGuard and AmneziaWG flows, and no
+Rust source imports or calls BoringTun; retaining the unused crate only added
+an unexercised cryptographic dependency chain. This removes the transitive
+`x25519-dalek 2.x` / `curve25519-dalek 4.x` packages from the native lockfile.
+WireGuard and AmneziaWG remain unsupported in this native core until the
+userspace tunnel integration is implemented and separately tested.
+
+The native lockfile also advances `pin-project-lite` to `0.2.19`. The previous
+`0.2.17` and `0.2.18` releases are yanked; `0.2.19` is the current non-yanked
+release. No advisory, ban, license or source rule is suppressed or relaxed.

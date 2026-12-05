@@ -16,7 +16,7 @@ permissions:
 
 concurrency:
   group: rust-android-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   rust-android:

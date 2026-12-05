@@ -144,6 +144,38 @@ jobs:
         with:
           category: '/language:${{ matrix.language }}'
 
+  swift-change-filter:
+    name: Detect whether Swift analysis inputs changed
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      required: ${{ steps.paths.outputs.required }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Detect iOS analysis inputs
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          if ! git diff --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"; then
+            echo "::warning::Could not determine PR paths; running Swift analysis fail-open."
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if grep -Eq '^(ios/|lib/|tool/build_libbox\.sh$|pubspec\.(yaml|lock)$|\.github/workflows/codeql\.yml$)' "$RUNNER_TEMP/changed-files.txt"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+
   # The iOS sources. Needs a macOS runner plus the Libbox framework and a full
   # `flutter build ios` — roughly 15 minutes at 10x the minute cost of Linux.
   # Weekly and on demand only: scanning a compile-only target should not tax
@@ -153,7 +185,8 @@ jobs:
   # job-level `if`, so the push gate has to be decided without it.
   analyze-swift:
     name: Analyze swift
-    if: github.event_name != 'push'
+    needs: swift-change-filter
+    if: ${{ always() && github.event_name != 'push' && (github.event_name != 'pull_request' || needs.swift-change-filter.result != 'success' || needs.swift-change-filter.outputs.required == 'true') }}
     runs-on: macos-15
     timeout-minutes: 90
 

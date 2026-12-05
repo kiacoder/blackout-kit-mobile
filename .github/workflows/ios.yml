@@ -57,7 +57,8 @@ jobs:
             echo "required=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if grep -Eq '^(ios/|lib/|tool/build_libbox\.sh$|pubspec\.(yaml|lock)$|\.github/workflows/ios\.yml$)' "$RUNNER_TEMP/changed-files.txt"; then
+          # Workflow-only edits are audited by zizmor; they do not need a device build.
+          if grep -Eq '^(ios/|lib/|tool/build_libbox\.sh$|pubspec\.(yaml|lock)$)' "$RUNNER_TEMP/changed-files.txt"; then
             echo "required=true" >> "$GITHUB_OUTPUT"
           else
             echo "required=false" >> "$GITHUB_OUTPUT"

@@ -13,6 +13,16 @@ on:
   # "Run workflow") without minting a tag. APKs land in the run's Artifacts,
   # and are only attached to a Release when the run is on a tag.
   workflow_dispatch:
+    inputs:
+      build_ios:
+        description: 'Also build the unsigned iOS IPA on macOS'
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: mobile-build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   build-apk:
@@ -277,11 +287,9 @@ jobs:
           if-no-files-found: error
 
   build-ios:
-    # Restored 2026-11-02: the iOS native layer exists (PacketTunnelProvider,
-    # VpnPlatformPlugin, libbox config mode) and ios.yml proves the build
-    # green on every push. This job ships the compiled app on the releases
-    # page as an UNSIGNED IPA — a build deliverable, not an installable app
-    # (signing is ios-release.yml's job, gated on Apple account secrets).
+    # Release tags always build the unsigned IPA. Android integration-branch
+    # pushes skip this expensive macOS job; manual runs can opt in explicitly.
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.build_ios)
     runs-on: macos-15
     timeout-minutes: 90
 

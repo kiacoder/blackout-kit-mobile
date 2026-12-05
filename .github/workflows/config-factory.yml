@@ -7,6 +7,11 @@ on:
     paths: ['tool/config_factory.py', 'tool/tests/**', 'tool/requirements-config.txt', '.github/workflows/config-factory.yml']
 permissions:
   contents: read
+
+concurrency:
+  group: config-factory-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   factory-tests:
     runs-on: ubuntu-latest

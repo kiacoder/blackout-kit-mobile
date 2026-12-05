@@ -1,11 +1,8 @@
 name: Build iOS (no codesign)
 
-# iOS is not yet a shippable platform (VPN entitlements need a paid Apple
-# Developer account, which we do not have). This workflow is the compile
-# gate: it proves the Runner app + BlackoutTunnel extension + libbox
-# framework link cleanly on a real Xcode toolchain, headless, on every
-# push that touches ios/ or the engine code — so the platform never rots
-# while it waits for signing.
+# iOS compile gate. Keep the device build and tunnel-extension checks on macOS.
+# Dart analysis and unit tests are owned by test.yml on Linux for main/develop/docs
+# PRs; this workflow retains them for manual dispatches and other PR target branches.
 
 # Least privilege: this workflow checks out the repo and compiles it. It never
 # writes back, so the token only needs read access. Without an explicit block
@@ -13,6 +10,10 @@ name: Build iOS (no codesign)
 # CodeQL reports that as actions/missing-workflow-permissions.
 permissions:
   contents: read
+
+concurrency:
+  group: ios-compile-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 on:
   push:
@@ -22,11 +23,16 @@ on:
       - 'lib/**'
       - '.github/workflows/ios.yml'
       - 'tool/build_libbox.sh'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
   pull_request:
     paths:
       - 'ios/**'
       - 'lib/**'
       - '.github/workflows/ios.yml'
+      - 'tool/build_libbox.sh'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
   workflow_dispatch:
 
 jobs:
@@ -46,10 +52,12 @@ jobs:
           flutter-version: 3.24.0
           channel: stable
 
-      - name: Dart analyze + tests
+      - name: Get Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Dart analyze + tests (manual / uncovered PR targets)
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.base_ref != 'main' && github.base_ref != 'develop' && github.base_ref != 'docs/release-catalog-refresh')
         run: |
-          flutter pub get --enforce-lockfile
-          # All analyzer diagnostics are fatal.
           flutter analyze
           flutter test
 

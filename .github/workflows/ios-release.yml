@@ -20,8 +20,8 @@ name: Release iOS (signed IPA)
 # target device UDIDs; app-store-connect → App Store profiles. Both profiles
 # MUST include the NetworkExtension capability for the tunnel bundle.
 #
-# The workflow skips itself (with a clear note) when the secrets are not
-# configured yet, so it never spams failures before the account exists.
+# A cheap Ubuntu preflight checks signing secrets before any macOS runner is
+# allocated. The signing job starts only when all required secrets exist.
 
 permissions:
   contents: read
@@ -35,51 +35,55 @@ on:
         default: '3.24.0'
 
 jobs:
-  sign-ios:
-    runs-on: macos-15
-    timeout-minutes: 90
-
+  preflight:
+    name: Check iOS signing configuration
+    runs-on: ubuntu-latest
+    outputs:
+      configured: ${{ steps.secrets.outputs.configured }}
     steps:
       - name: Check signing secrets
         id: secrets
         env:
           P12: ${{ secrets.IOS_P12_BASE64 }}
+          P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
           PROFILE_APP: ${{ secrets.IOS_PROFILE_APP_B64 }}
           PROFILE_TUNNEL: ${{ secrets.IOS_PROFILE_TUNNEL_B64 }}
           TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
         run: |
-          if [ -z "$P12" ] || [ -z "$PROFILE_APP" ] || [ -z "$PROFILE_TUNNEL" ] || [ -z "$TEAM_ID" ]; then
-            echo "::notice::iOS signing secrets are not configured yet — skipping signed build."
-            echo "Add IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_TEAM_ID / IOS_PROFILE_APP_B64 / IOS_PROFILE_TUNNEL_B64 to repo secrets, then re-run."
+          if [ -z "$P12" ] || [ -z "$P12_PASSWORD" ] || [ -z "$PROFILE_APP" ] || [ -z "$PROFILE_TUNNEL" ] || [ -z "$TEAM_ID" ]; then
+            echo "::notice::iOS signing secrets are not configured — skipping macOS signing runner."
+            echo "Add IOS_P12_BASE64 / IOS_P12_PASSWORD / IOS_TEAM_ID / IOS_PROFILE_APP_B64 / IOS_PROFILE_TUNNEL_B64 to repository secrets, then re-run."
             echo "configured=false" >> "$GITHUB_OUTPUT"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
+  sign-ios:
+    needs: preflight
+    if: needs.preflight.outputs.configured == 'true'
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
-        if: steps.secrets.outputs.configured == 'true'
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        if: steps.secrets.outputs.configured == 'true'
         with:
           flutter-version: ${{ inputs.flutter_version || '3.24.0' }}
           channel: stable
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        if: steps.secrets.outputs.configured == 'true'
         with:
           go-version: '1.23'
 
       - name: Build Libbox.xcframework
-        if: steps.secrets.outputs.configured == 'true'
         run: |
           chmod +x tool/build_libbox.sh
           ./tool/build_libbox.sh
 
       - name: Import signing certificate into a temporary keychain
-        if: steps.secrets.outputs.configured == 'true'
         env:
           P12: ${{ secrets.IOS_P12_BASE64 }}
           P12_PASSWORD: ${{ secrets.IOS_P12_PASSWORD }}
@@ -98,7 +102,6 @@ jobs:
           rm -f "$RUNNER_TEMP/cert.p12"
 
       - name: Install provisioning profiles
-        if: steps.secrets.outputs.configured == 'true'
         env:
           PROFILE_APP: ${{ secrets.IOS_PROFILE_APP_B64 }}
           PROFILE_TUNNEL: ${{ secrets.IOS_PROFILE_TUNNEL_B64 }}
@@ -112,7 +115,6 @@ jobs:
           done
 
       - name: Build signed IPA
-        if: steps.secrets.outputs.configured == 'true'
         env:
           IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
           IOS_SIGNING_METHOD: ${{ vars.IOS_SIGNING_METHOD || 'ad-hoc' }}
@@ -131,7 +133,6 @@ jobs:
             --export-options-plist=build/ios/export/exportOptions.plist
 
       - name: Locate and verify IPA
-        if: steps.secrets.outputs.configured == 'true'
         run: |
           IPA=$(find build/ios/ipa -name "*.ipa" | head -1)
           test -n "$IPA" || { echo "ERROR: no IPA produced"; exit 1; }
@@ -140,7 +141,6 @@ jobs:
           echo "ipa_path=$IPA" >> "$GITHUB_ENV"
 
       - name: Upload signed IPA
-        if: steps.secrets.outputs.configured == 'true'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: blackout-kit-ios-signed
@@ -148,7 +148,7 @@ jobs:
           if-no-files-found: error
 
       - name: Cleanup keychain and profiles
-        if: always() && steps.secrets.outputs.configured == 'true'
+        if: always()
         run: |
           security delete-keychain $RUNNER_TEMP/blackout-signing.keychain-db || true
           rm -f ~/Library/MobileDevice/Provisioning\ Profiles/*.mobileprovision || true

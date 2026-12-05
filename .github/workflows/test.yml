@@ -8,11 +8,15 @@ on:
     # release build (which gates on the same tests).
     tags: ['v*']
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
 
 # Least privilege: this workflow only reads the repo (checkout) and runs tests.
 permissions:
   contents: read
+
+concurrency:
+  group: mobile-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:

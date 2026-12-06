@@ -14,7 +14,7 @@ name: CodeQL
 # AND can be extracted:
 #
 #   java-kotlin  android/  — 11 Kotlin files (VpnService, engine runner, plugin)
-#   swift        ios/      — 4 Swift files (AppDelegate, tunnel provider, plugin)
+#   swift        ios/      — scanned by ios.yml during the same macOS device build
 #   python       tool/     — 1 script
 #   actions      .github/  — the workflow files themselves
 #
@@ -27,8 +27,10 @@ name: CodeQL
 #   c-cpp  There is no C or C++ source. The only matches are CMake scratch
 #          files under android/app/.cxx, which are build output.
 #
-# Every language is owned by THIS workflow, and CodeQL default setup is
-# disabled. That is not a style choice: GitHub refuses to process an advanced
+# Every supported language is owned by an explicit advanced-configuration
+# workflow: this workflow handles Linux languages, while ios.yml handles Swift
+# inside the same macOS build that produces the unsigned IPA. CodeQL default
+# setup is disabled. That is not a style choice: GitHub refuses to process an advanced
 # configuration while default setup is on, with
 #
 #   "CodeQL analyses from advanced configurations cannot be processed when the
@@ -59,13 +61,10 @@ on:
 
 # Never cancel a CodeQL run. A cancelled analysis uploads nothing, and the
 # language's configuration on the Security tab then reads "CodeQL exited with
-# errors / No code scanning results" until the next successful scan — which is
-# exactly how swift ended up red after a push interrupted it.
-# Keyed by event as well as ref. With a bare ref, the weekly swift scan (15+
-# minutes on macOS) blocked every push scan queued behind it — a push would sit
-# in "pending" until the macOS job finished.
+# errors / No code scanning results" until the next successful scan.
+# Swift's macOS build and scan are owned by ios.yml; this workflow runs Linux jobs.
 concurrency:
-  group: codeql-${{ github.event_name }}-${{ github.ref }}
+  group: codeql-linux-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -143,76 +142,3 @@ jobs:
         uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
         with:
           category: '/language:${{ matrix.language }}'
-
-  # The iOS sources. Needs a macOS runner plus the Libbox framework and a full
-  # `flutter build ios` — roughly 15 minutes at 10x the minute cost of Linux.
-  # Weekly and on demand only: scanning a compile-only target should not tax
-  # every commit.
-  #
-  # A separate job rather than a matrix entry: `matrix` is not available in a
-  # job-level `if`, so the push gate has to be decided without it.
-  analyze-swift:
-    name: Analyze swift
-    if: github.event_name != 'push'
-    runs-on: macos-15
-    timeout-minutes: 90
-
-    permissions:
-      security-events: write
-      actions: read
-      contents: read
-
-    steps:
-      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          persist-credentials: false
-
-      - name: Set up Flutter
-        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
-        with:
-          flutter-version: '3.24.0'
-          channel: stable
-
-      - name: Set up Go (Libbox)
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
-        with:
-          go-version: '1.23'
-          cache: false
-
-      - name: Initialize CodeQL
-        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
-        with:
-          languages: swift
-          build-mode: manual
-          queries: security-and-quality
-
-      - name: Build iOS (Swift)
-        # Driven through xcodebuild directly, not `flutter build ios`.
-        #
-        # Flutter shells out to xcodebuild, which compiles through the
-        # XCBBuildService daemon; the daemon does not inherit the shimmed PATH
-        # CodeQL installs to trace swiftc, so the build succeeds and the
-        # extractor sees zero Swift. Invoking xcodebuild from this shell keeps
-        # the compile inside the traced environment.
-        #
-        # Libbox first: the Runner target imports it, and the framework is built
-        # from sing-box with the pinned gomobile fork (same as ios.yml).
-        run: |
-          flutter pub get --enforce-lockfile
-          chmod +x tool/build_libbox.sh
-          ./tool/build_libbox.sh
-          cd ios
-          pod install --repo-update
-          xcodebuild build \
-            -workspace Runner.xcworkspace \
-            -scheme Runner \
-            -configuration Debug \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath "$RUNNER_TEMP/dd" \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO
-
-      - name: Perform CodeQL analysis
-        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
-        with:
-          category: '/language:swift'

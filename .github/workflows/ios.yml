@@ -1,18 +1,18 @@
-name: Build iOS (no codesign)
+name: Build iOS (no codesign) + CodeQL Swift
 
-# iOS is not yet a shippable platform (VPN entitlements need a paid Apple
-# Developer account, which we do not have). This workflow is the compile
-# gate: it proves the Runner app + BlackoutTunnel extension + libbox
-# framework link cleanly on a real Xcode toolchain, headless, on every
-# push that touches ios/ or the engine code — so the platform never rots
-# while it waits for signing.
+# On PR/scheduled/manual runs, one macOS device build serves both purposes:
+# it verifies the iOS app, packages the unsigned IPA, and supplies the Swift
+# CodeQL database. This avoids compiling the same iOS target twice per PR.
+# Dart analysis and unit tests remain on Linux for the standard PR targets.
 
-# Least privilege: this workflow checks out the repo and compiles it. It never
-# writes back, so the token only needs read access. Without an explicit block
-# GitHub applies the repository default, which for older repos is read/write —
-# CodeQL reports that as actions/missing-workflow-permissions.
 permissions:
   contents: read
+
+# Do not cancel an active CodeQL scan: cancelled analyses upload no results.
+# A newer PR commit can replace the pending run without interrupting the active scan.
+concurrency:
+  group: ios-codeql-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: false
 
 on:
   push:
@@ -20,23 +20,73 @@ on:
     paths:
       - 'ios/**'
       - 'lib/**'
-      - '.github/workflows/ios.yml'
       - 'tool/build_libbox.sh'
-  pull_request:
-    paths:
-      - 'ios/**'
-      - 'lib/**'
+      - 'pubspec.yaml'
+      - 'pubspec.lock'
       - '.github/workflows/ios.yml'
+  # Keep a cheap Ubuntu path filter on every PR. It fails open if git cannot
+  # calculate the diff, so Swift security coverage is never silently skipped.
+  pull_request:
+  schedule:
+    - cron: '0 3 * * 1'
   workflow_dispatch:
-
 jobs:
-  build-ios:
-    runs-on: macos-15
-    timeout-minutes: 90
+  swift-change-filter:
+    name: Detect whether iOS build inputs changed
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      required: ${{ steps.paths.outputs.required }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Detect iOS and Swift analysis inputs
+        id: paths
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -eu
+          if ! git diff --no-renames -z --name-only "$BASE_SHA" "$HEAD_SHA" > "$RUNNER_TEMP/changed-files.txt"; then
+            echo "::warning::Could not determine PR paths; running the iOS build and Swift analysis fail-open."
+            echo "required=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # Validate iOS workflow changes on macOS too; unrelated workflow edits remain cheap.
+          # Disable rename detection above so paths moved out of iOS still trigger validation.
+          if grep -zEq '^(ios/|lib/|tool/build_libbox\.sh$|pubspec\.(yaml|lock)$|\.github/workflows/ios\.yml$)' "$RUNNER_TEMP/changed-files.txt"; then
+            echo "required=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "required=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  build-ios:
+    name: Build iOS, package IPA, and analyze Swift
+    needs: swift-change-filter
+    if: ${{ always() && (github.event_name != 'pull_request' || needs.swift-change-filter.result != 'success' || needs.swift-change-filter.outputs.required == 'true') }}
+    runs-on: macos-15
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+
+      - name: Initialize CodeQL (Swift)
+        if: github.event_name != 'push'
+        uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          languages: swift
+          build-mode: manual
+          queries: security-and-quality
 
       - uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
         with:
@@ -46,10 +96,15 @@ jobs:
           flutter-version: 3.24.0
           channel: stable
 
-      - name: Dart analyze + tests
+      - name: Get Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+
+      # Every PR runs the canonical Linux test workflow. Keep this macOS
+      # lane focused on the iOS device build and Swift CodeQL; manual runs
+      # still execute Dart analysis and unit tests as an end-to-end check.
+      - name: Dart analyze + tests (manual validation)
+        if: github.event_name == 'workflow_dispatch'
         run: |
-          flutter pub get --enforce-lockfile
-          # All analyzer diagnostics are fatal.
           flutter analyze
           flutter test
 
@@ -85,53 +140,51 @@ jobs:
           path: /tmp/libbox-iface
           if-no-files-found: ignore
 
-      - name: Typecheck extension Swift (full diagnostics)
-        if: always()
-        continue-on-error: true
-        run: |
-          FW=$(find ios/Frameworks/Libbox.xcframework -name 'Libbox.framework' | head -1)
-          xcrun swiftc -typecheck             -sdk $(xcrun --sdk iphonesimulator --show-sdk-path)             -target arm64-apple-ios13.0-simulator             -F "$(dirname "$FW")"             ios/BlackoutTunnel/PacketTunnelProvider.swift 2>&1 | head -80 || true
-
       - name: Build iOS (device, no codesign)
-        # DEVICE build, not simulator: mobile_scanner's GoogleMLKit pods ship
-        # device-only binaries, so the Pods-Runner aggregate cannot link for
-        # the simulator (MLImage "built for iOS" error). The device build is
-        # also what a real install would use.
-        run: flutter build ios --no-codesign --verbose
+        # Use xcodebuild directly so CodeQL's Swift tracer observes swiftc.
+        # Flutter's XCBBuildService daemon does not inherit CodeQL's shimmed
+        # PATH when invoked through `flutter build ios`, yielding an empty
+        # Swift database even though the app compiles successfully.
+        run: |
+          cd ios
+          pod install --repo-update
+          xcodebuild build \
+            -workspace Runner.xcworkspace \
+            -scheme Runner \
+            -configuration Debug \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
 
       - name: Verify tunnel extension product
         run: |
-          echo "=== all Runner.app copies ==="
-          find build/ios -name "Runner.app" -maxdepth 4
-          echo "=== contents of each ==="
-          for APP in $(find build/ios -name "Runner.app" -maxdepth 4); do
-            echo "--- $APP ---"
-            ls "$APP" || true
-            find "$APP" -name "*.appex" || true
-          done
-          # The appex must exist as a built product AND be embedded in at
-          # least one Runner.app copy (flutter copies the xcodebuild product
-          # to build/ios/iphoneos).
-          APPEX=$(find build/ios -name "BlackoutTunnel.appex" | head -1)
+          set -eu
+          PRODUCTS="$RUNNER_TEMP/dd/Build/Products"
+          APP=$(find "$PRODUCTS" -type d -name "Runner.app" -print -quit)
+          APPEX=$(find "$PRODUCTS" -type d -name "BlackoutTunnel.appex" -print -quit)
+          test -n "$APP" || { echo "ERROR: Runner.app was never built"; exit 1; }
           test -n "$APPEX" || { echo "ERROR: BlackoutTunnel.appex was never built"; exit 1; }
-          echo "appex built: $APPEX"
-          EMBEDDED=$(find build/ios -path "*Runner.app*BlackoutTunnel.appex*" | head -1)
-          test -n "$EMBEDDED" || { echo "ERROR: appex exists but is not embedded in any Runner.app"; exit 1; }
-          echo "BlackoutTunnel.appex embedded OK: $EMBEDDED"
+          EMBEDDED=$(find "$APP" -type d -name "BlackoutTunnel.appex" -print -quit)
+          test -n "$EMBEDDED" || { echo "ERROR: tunnel extension exists but is not embedded in Runner.app"; exit 1; }
+          echo "Runner.app and embedded BlackoutTunnel.appex verified: $APP"
 
       - name: Package unsigned IPA
-        # The deliverable for "build iOS": the compiled app (Runner.app +
-        # embedded BlackoutTunnel.appex + Libbox framework) zipped in the
-        # standard Payload/ layout. Unsigned — it is a build artifact, not
-        # an installable app (signing is ios-release.yml's job).
+        # Package the exact device product built under the CodeQL tracer.
         run: |
-          APP=$(find build/ios -name "Runner.app" -maxdepth 4 | head -1)
+          set -eu
+          APP=$(find "$RUNNER_TEMP/dd/Build/Products" -type d -name "Runner.app" -print -quit)
           test -n "$APP" || { echo "ERROR: Runner.app not found for packaging"; exit 1; }
-          echo "packaging: $APP"
           mkdir -p build/ios/ipa/Payload
           cp -R "$APP" build/ios/ipa/Payload/Runner.app
           (cd build/ios/ipa && zip -qry blackout-kit-ios-unsigned.ipa Payload)
           du -h build/ios/ipa/blackout-kit-ios-unsigned.ipa
+
+      - name: Perform CodeQL analysis (Swift)
+        if: github.event_name != 'push'
+        uses: github/codeql-action/analyze@915412ff23e8b7659517e607487dbeae018f2934 # v4
+        with:
+          category: '/language:swift'
 
       - name: Upload unsigned IPA artifact
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
@@ -139,11 +192,12 @@ jobs:
           name: blackout-kit-ios-unsigned-ipa
           path: build/ios/ipa/blackout-kit-ios-unsigned.ipa
           if-no-files-found: error
+          retention-days: 14
 
       - name: Upload build log on failure
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
         with:
           name: xcodebuild-log
-          path: ~/Library/Developer/Xcode/DerivedData/Logs/Build/*.xcactivitylog
+          path: ${{ runner.temp }}/dd/Logs/Build/*.xcactivitylog
           if-no-files-found: ignore

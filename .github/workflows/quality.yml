@@ -1,13 +1,17 @@
 name: Code quality
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
   push:
     branches: [main, 'arena/**']
   workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: mobile-quality-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   shell:

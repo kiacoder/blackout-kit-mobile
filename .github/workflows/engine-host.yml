@@ -7,6 +7,11 @@ on:
     paths: ['android/app/src/main/kotlin/**', 'tool/kotlin/**', 'tool/test_engine_host.sh', 'tool/check_android_engine_sources.sh', '.github/workflows/engine-host.yml']
 permissions:
   contents: read
+
+concurrency:
+  group: engine-host-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 jobs:
   host-tests:
     runs-on: ubuntu-latest

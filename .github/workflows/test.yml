@@ -7,12 +7,17 @@ on:
     # Full unit suite also runs for release tags, in parallel with the
     # release build (which gates on the same tests).
     tags: ['v*']
+  # Run the canonical Linux test suite for every PR target. This keeps
+  # non-default feature-branch PRs covered without falling back to macOS.
   pull_request:
-    branches: [main, develop]
 
 # Least privilege: this workflow only reads the repo (checkout) and runs tests.
 permissions:
   contents: read
+
+concurrency:
+  group: mobile-tests-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
 
 jobs:
   test:

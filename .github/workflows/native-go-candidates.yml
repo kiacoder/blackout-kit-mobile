@@ -14,7 +14,7 @@ on:
       - 'tool/go_engine_candidates/**'
       - '.github/workflows/native-go-candidates.yml'
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
     paths:
       - 'tool/build_pinned_go_engines.py'
       - 'tool/compare_go_candidate_replicas.py'
@@ -28,6 +28,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: native-go-candidates-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:

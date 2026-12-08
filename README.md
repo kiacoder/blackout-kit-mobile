@@ -538,7 +538,7 @@ No iOS Rust-engine release or end-to-end iOS traffic verification is claimed her
 
 ## License
 
-Open-source under the MIT License. See [LICENSE](LICENSE) for details.
+Kiacoder’s original project code is available under the [BSD Zero Clause License (0BSD)](LICENSE). Existing third-party licenses and notices are unchanged. See [licensing scope](docs/LICENSING.md).
 
 ## Disclaimer
 

@@ -213,6 +213,38 @@ claim leak prevention from local callback success; actual socket/DNS
 coverage, device proof, TUN continuity and metadata publication remain
 release blockers.
 
+## Blackout Shift v1 offline control prototype
+
+All eight hosted workflows on exact f663087 subsequently passed, including
+Tests [53180844196](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53180844196),
+Go candidate builds [53180844273](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53180844273)
+and unsigned iOS [53180844178](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53180844178).
+The previously held Android socket-binding commit d8e226b was then pushed
+as a normal fast-forward to the draft release branch; its own CI is separate.
+
+Blackout Shift now has its first independent Rust control protocol
+implementation and [wire contract](docs/BLACKOUT_SHIFT_V1.md). Fixed 40-byte
+HELLO and 54-byte ACCEPT bodies; standard authenticated TLS/HTTP carriers
+are host prerequisites, not implemented by the codec. The request nonce and
+relay session identifier use the existing ring secure RNG, required and
+optional capability masks negotiate TCP CONNECT, CONNECT-UDP, CONNECT-IP
+and optional independently negotiated HTTP/3 Datagrams. Wrong channel,
+response nonce, unavailable required features, unrequested flags, excess
+payload ceilings, malformed lengths, unknown versions/bits, early data and
+non-attested channel admission are rejected. One-shot client completion and
+relay request consumption reject re-use within the same connection; no
+cross-connection resume or data path exists. No new dependency or lockfile.
+
+14/14 targeted Shift tests and full locked offline Rust **45/45** passed on
+Windows; 24,064 single-byte mutation cases and 256 capability-mask pairs
+are included in the test cases, alongside exact golden wire bodies and
+channel/replay/downgrade failures. Locked offline Clippy all-targets with
+warnings denied and explicit rustfmt checks passed; CI formatting input
+now includes both Shift source files. No listeners, HTTP/TLS handshake,
+Android integration, actual CONNECT traffic or relay deployment in this
+commit. Next is a cooperating, authenticated transport adapter in a local
+controlled fixture, not promotion of this control codec as a VPN engine.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

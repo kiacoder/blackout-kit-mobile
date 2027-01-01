@@ -105,6 +105,8 @@ jobs:
             native/blackout-core/src/ffi.rs \
             native/blackout-core/src/jni.rs \
             native/blackout-core/src/lib.rs \
+            native/blackout-core/src/shift.rs \
+            native/blackout-core/src/shift/tests.rs \
             native/blackout-core/src/netstack/device.rs \
             native/blackout-core/src/netstack/mod.rs \
             native/blackout-core/src/netstack/packet.rs \

@@ -5,6 +5,8 @@ pub mod jni;
 pub mod netstack;
 pub mod outbound;
 pub mod protocols;
+// Experimental control contract only; not an OutboundConfig engine.
+pub mod shift;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};

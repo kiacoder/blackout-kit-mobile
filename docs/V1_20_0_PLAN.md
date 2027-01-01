@@ -138,6 +138,12 @@ relay or direct fallback.
 
 ### Blackout Shift: experimental native client and cooperating relay
 
+The experimental [v1 control contract](BLACKOUT_SHIFT_V1.md) defines a fixed,
+bounded request/response codec and one-shot authenticated-channel ownership
+model in Rust. The implementation is offline only, not an HTTP/TLS adapter,
+relay, data plane or advertised engine. Required capabilities must survive
+negotiation; no implicit downgrade or cross-channel resume is allowed.
+
 - Standards-based authenticated TLS 1.3/HTTP2 TCP and QUIC/HTTP3 transports,
   evaluated with [CONNECT-IP](https://www.rfc-editor.org/rfc/rfc9484.html)
   and [CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298.html). Define a

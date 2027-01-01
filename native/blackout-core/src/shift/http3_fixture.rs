@@ -310,6 +310,7 @@ async fn relay_exchange(
         .await?;
     stream.send_data(Bytes::copy_from_slice(&response)).await?;
     stream.finish().await?;
+    let control_stream_id = stream.id().into_inner();
     drop(stream);
 
     let mut packets = 0;
@@ -341,6 +342,7 @@ async fn relay_exchange(
         let start = Instant::now();
         let mut gate = SessionGate::new(
             session,
+            control_stream_id,
             fixture_policy(matches!(mode, H3Mode::RelayBudget)),
             0,
         )?;
@@ -481,6 +483,7 @@ async fn client_exchange(
             return Err(H3FixtureError::Body);
         }
         let session = control.complete(channel, &body)?;
+        let control_stream_id = stream.id().into_inner();
         drop(stream);
         let mut bytes = 0;
         let mut packets = 0;
@@ -507,6 +510,7 @@ async fn client_exchange(
             let start = Instant::now();
             let mut gate = SessionGate::new(
                 session,
+                control_stream_id,
                 fixture_policy(matches!(mode, H3Mode::ClientBudget)),
                 0,
             )?;

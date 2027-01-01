@@ -126,6 +126,7 @@ struct Entry {
 /// Opening scans at most 32 IDs; charging uses the lease's checked index.
 pub struct SessionGate {
     session: Negotiated,
+    control_stream_id: u64,
     owner: [u8; 16],
     policy: Policy,
     last_ms: u64,
@@ -139,7 +140,15 @@ pub struct SessionGate {
 }
 
 impl SessionGate {
-    pub fn new(session: Negotiated, policy: Policy, now_ms: u64) -> Result<Self, ResourceError> {
+    pub fn new(
+        session: Negotiated,
+        control_stream_id: u64,
+        policy: Policy,
+        now_ms: u64,
+    ) -> Result<Self, ResourceError> {
+        if !Self::valid_stream_id(session.channel().carrier, control_stream_id) {
+            return Err(ResourceError::Stream);
+        }
         if !policy.valid() {
             return Err(ResourceError::Policy);
         }
@@ -148,6 +157,7 @@ impl SessionGate {
             .ok_or(ResourceError::Policy)?;
         Ok(Self {
             session,
+            control_stream_id,
             owner: random_id().map_err(|_| ResourceError::Identity)?,
             policy,
             last_ms: now_ms,
@@ -181,8 +191,8 @@ impl SessionGate {
         }
     }
 
-    fn valid_stream_id(&self, id: u64) -> bool {
-        match self.session.channel().carrier {
+    fn valid_stream_id(carrier: Carrier, id: u64) -> bool {
+        match carrier {
             Carrier::Http2Capsules => id != 0 && id <= 0x7fff_ffff && id & 1 == 1,
             Carrier::Http3Capsules | Carrier::Http3Datagrams => id < (1 << 62) && id & 3 == 0,
         }
@@ -202,7 +212,8 @@ impl SessionGate {
         if !kind.supported(self.session) {
             return Err(ResourceError::Capability);
         }
-        if !self.valid_stream_id(stream_id)
+        if stream_id == self.control_stream_id
+            || !Self::valid_stream_id(self.session.channel().carrier, stream_id)
             || self.entries[..self.used]
                 .iter()
                 .flatten()
@@ -366,7 +377,7 @@ mod tests {
             1,
         );
         let ch = s.channel();
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 0, policy(), 0).unwrap();
         assert_eq!(
             gate.open(ch, 4, FlowKind::UdpCapsule, 0),
             Err(ResourceError::Capability)
@@ -375,7 +386,8 @@ mod tests {
             gate.open(ch, 4, FlowKind::IpDatagram, 0),
             Err(ResourceError::Capability)
         );
-        for invalid in [1, 2, 3, 1 << 62, u64::MAX] {
+        assert!(SessionGate::new(s, 1, policy(), 0).is_err());
+        for invalid in [0, 1, 2, 3, 1 << 62, u64::MAX] {
             assert_eq!(
                 gate.open(ch, invalid, FlowKind::UdpDatagram, 0),
                 Err(ResourceError::Stream)
@@ -386,12 +398,13 @@ mod tests {
         assert!(gate.open(ch, 4, FlowKind::Tcp, 0).is_ok());
         let s = session(Carrier::Http2Capsules, CONNECT_UDP, 2);
         let ch = s.channel();
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 0).unwrap();
         assert_eq!(
             gate.open(ch, 3, FlowKind::UdpDatagram, 0),
             Err(ResourceError::Capability)
         );
-        for invalid in [0, 2, 1 << 31, u64::MAX] {
+        assert!(SessionGate::new(s, 0, policy(), 0).is_err());
+        for invalid in [0, 1, 2, 1 << 31, u64::MAX] {
             assert_eq!(
                 gate.open(ch, invalid, FlowKind::UdpCapsule, 0),
                 Err(ResourceError::Stream)
@@ -405,8 +418,8 @@ mod tests {
         let s = session(Carrier::Http2Capsules, TCP_CONNECT, 1);
         let ch = s.channel();
         let wrong = session(Carrier::Http2Capsules, TCP_CONNECT, 2).channel();
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
-        let mut other = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 0).unwrap();
+        let mut other = SessionGate::new(s, 1, policy(), 0).unwrap();
         let a = gate.open(ch, 3, FlowKind::Tcp, 1).unwrap();
         let b = other.open(ch, 3, FlowKind::Tcp, 1).unwrap();
         assert_eq!(
@@ -444,7 +457,7 @@ mod tests {
     fn count_caps_and_tombstones_are_bounded() {
         let s = session(Carrier::Http2Capsules, TCP_CONNECT, 1);
         let ch = s.channel();
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 0).unwrap();
         let a = gate.open(ch, 3, FlowKind::Tcp, 0).unwrap();
         let b = gate.open(ch, 5, FlowKind::Tcp, 0).unwrap();
         assert_eq!(
@@ -466,7 +479,7 @@ mod tests {
     fn byte_record_direction_and_negotiated_payload_bounds_are_atomic() {
         let s = session(Carrier::Http2Capsules, CONNECT_UDP, 1);
         let ch = s.channel();
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 0).unwrap();
         let a = gate.open(ch, 3, FlowKind::UdpCapsule, 0).unwrap();
         let b = gate.open(ch, 5, FlowKind::UdpCapsule, 0).unwrap();
         assert_eq!(
@@ -518,6 +531,7 @@ mod tests {
         let ch = s.channel();
         assert!(SessionGate::new(
             s,
+            1,
             Policy {
                 active_streams: 0,
                 ..policy()
@@ -527,6 +541,7 @@ mod tests {
         .is_err());
         assert!(SessionGate::new(
             s,
+            1,
             Policy {
                 lifetime_streams: 33,
                 ..policy()
@@ -534,8 +549,8 @@ mod tests {
             0
         )
         .is_err());
-        assert!(SessionGate::new(s, policy(), u64::MAX).is_err());
-        let mut gate = SessionGate::new(s, policy(), 10).unwrap();
+        assert!(SessionGate::new(s, 1, policy(), u64::MAX).is_err());
+        let mut gate = SessionGate::new(s, 1, policy(), 10).unwrap();
         let a = gate.open(ch, 3, FlowKind::Tcp, 10).unwrap();
         assert_eq!(
             gate.charge(ch, a, 3, Direction::Send, 0, 10),
@@ -551,7 +566,7 @@ mod tests {
             gate.open(ch, 5, FlowKind::Tcp, 110),
             Err(ResourceError::Closed)
         );
-        let mut gate = SessionGate::new(s, policy(), 10).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 10).unwrap();
         let a = gate.open(ch, 3, FlowKind::Tcp, 11).unwrap();
         assert_eq!(
             gate.charge(ch, a, 3, Direction::Send, 1, 10),
@@ -561,7 +576,7 @@ mod tests {
             gate.open(ch, 5, FlowKind::Tcp, 12),
             Err(ResourceError::Closed)
         );
-        let mut gate = SessionGate::new(s, policy(), 0).unwrap();
+        let mut gate = SessionGate::new(s, 1, policy(), 0).unwrap();
         gate.open(ch, 3, FlowKind::Tcp, 0).unwrap();
         gate.shutdown(ch).unwrap();
         gate.shutdown(ch).unwrap();

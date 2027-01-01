@@ -45,6 +45,8 @@ enum FixtureError {
     Closed,
     #[error("Shift control negotiation failed")]
     Control(#[from] ShiftError),
+    #[error("Shift stream resource admission failed")]
+    Resource(#[from] super::resources::ResourceError),
 }
 
 type Result<T> = std::result::Result<T, FixtureError>;

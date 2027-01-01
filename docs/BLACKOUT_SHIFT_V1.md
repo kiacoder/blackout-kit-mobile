@@ -418,6 +418,37 @@ fixture tests passed five consecutive runs (35/35), resource tests 5/5,
 Clippy all-targets -D warnings and formatting checks pass. No dependency
 or lockfile changes.
 
+## Control stream isolation and common H2/H3 data admission
+
+SessionGate now captures the actual control request stream ID and verifies
+its HTTP carrier ID shape; open() permanently rejects that control ID as a
+data flow. Real H2 and H3 adapters obtain the identity from their HTTP
+library for both peers, not a hardcoded value. Constructor and admission
+tests cover invalid/forbidden H2 and H3 control IDs. Authentication and
+exact destination authorization remain separate host obligations.
+
+The real authenticated H2 CONNECT-UDP capsule fixture now also owns a single
+gate per negotiated session, opens only the separately authorized data stream
+before the relay dials the host-owned UDP socket, reserves payload records
+and bytes independently in each direction before send or delivery, matches
+the existing exact echo receipts, closes then seals the owner. Normal
+32-record/16KiB and 1200-byte UDP bounds remain; unknown capsule/context
+limits remain in the capsule reader. The count/byte adversarial test clients
+explicitly permit one additional record or one additional maximum payload
+only in the two test modes to prove relay refusal; the relay's gate returns
+ResourceError::Budget and no excess payload reaches the target. A separate
+four-record client-limit test returns the same error before sending the
+fifth capsule, exactly four packets/128 bytes reach the loopback echo.
+The positive eight datagrams/3294 bytes each direction and all previous
+malformed capsule tests remain passing; the H3 gate proof is retained.
+
+Full locked offline Rust 85/85; eight H2 UDP tests repeated five times
+(40/40), seven H3 tests three times (21/21) and five resource tests passed;
+Clippy all-targets -D warnings and formatting checks clean. No dependency
+changes or runtime engine promotion. H2 TCP and CONNECT-IP resource
+integration, real host protected routing/device qualification remain
+separate work.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

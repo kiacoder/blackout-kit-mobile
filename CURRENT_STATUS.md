@@ -470,6 +470,27 @@ The host still owns TLS, actual control/data request identity, destination
 authorization, deadline and physical socket cancellation. Device and
 performance acceptance remains pending.
 
+## Shift control stream isolation and real H2 resource checks
+
+The gate now requires the actual authenticated control request stream ID
+at construction, validates its carrier-specific shape, and forbids that
+ID from ever becoming a data flow. Both H2 and H3 fixtures record the
+real ID from the HTTP library, not a constant or peer-provided string.
+H2 CONNECT-UDP uses the same gate as H3: relay authorization and admission
+before the exact loopback target dial, directional payload reservation
+before send or delivery, normal 32-record/16KiB caps, existing 1200-byte
+UDP and capsule parser bounds intact. Actual eight-packet/3294-byte
+each-direction receipts match the common gate. Count and byte stress
+fixtures still deliberately exercise relay refusal; a new four-record
+client limit rejects packet five before it reaches the target (four
+packets, 128 bytes). No changes to existing TLS trust, routing or devices.
+
+Full locked offline Rust 85/85 and Clippy all-targets -D warnings passed.
+Eight H2 UDP tests five repeats (40/40), seven H3 tests three repeats
+(21/21), five resource tests pass. No dependency changes. Exact prior
+draft e0c432b iOS native Libbox framework and Swift typecheck passed;
+unsigned device build in progress, no iOS success claim or release.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

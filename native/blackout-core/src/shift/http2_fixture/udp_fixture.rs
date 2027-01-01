@@ -4,9 +4,10 @@
 //! arbitrary destination, DNS, external traffic or runtime VPN integration.
 
 use super::super::capsule as codec;
+use super::super::resources::{Direction, FlowKind, Policy, ResourceError, SessionGate, Usage};
 use super::tcp_fixture::send_chunk;
 use super::*;
-use std::{cell::Cell, net::SocketAddr, rc::Rc};
+use std::{cell::Cell, net::SocketAddr, rc::Rc, time::Instant};
 use tokio::net::UdpSocket;
 
 const MAX_UDP: usize = 1200;
@@ -33,6 +34,40 @@ enum UdpMode {
     CountLimit,
     ByteLimit,
     DropEcho,
+    ClientBudget,
+}
+
+fn flow_policy(mode: UdpMode, client: bool) -> Policy {
+    // The two explicit adversarial fixture modes intentionally send exactly
+    // one over-budget record to prove relay refusal, never to an external
+    // target. Normal client and relay use the same 32/16KiB ceiling.
+    let records = if client && matches!(mode, UdpMode::ClientBudget) {
+        4
+    } else if client && matches!(mode, UdpMode::CountLimit) {
+        MAX_DATAGRAMS + 1
+    } else {
+        MAX_DATAGRAMS
+    };
+    let bytes = if client && matches!(mode, UdpMode::ByteLimit) {
+        MAX_BYTES + MAX_UDP
+    } else {
+        MAX_BYTES
+    };
+    let usage = Usage {
+        records: records as u64,
+        bytes: bytes as u64,
+    };
+    Policy {
+        active_streams: 1,
+        lifetime_streams: 1,
+        per_stream: usage,
+        per_session: usage,
+        lifetime_ms: LIMIT.as_millis() as u64,
+    }
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -255,6 +290,7 @@ struct UdpRelayReceipt {
 
 async fn relay_datagrams(
     session: Negotiated,
+    control_stream_id: u64,
     request: Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
     target: SocketAddr,
@@ -262,6 +298,16 @@ async fn relay_datagrams(
 ) -> Result<UdpRelayReceipt> {
     let (parts, body) = request.into_parts();
     admit_udp(session.selected(), &Request::from_parts(parts, ()), target)?;
+    let start = Instant::now();
+    let channel = session.channel();
+    let stream_id = u64::from(body.stream_id().as_u32());
+    let mut gate = SessionGate::new(
+        session,
+        control_stream_id,
+        flow_policy(UdpMode::Valid, false),
+        0,
+    )?;
+    let flow = gate.open(channel, stream_id, FlowKind::UdpCapsule, elapsed_ms(start))?;
     // The only socket destination is the independently provided fixture
     // target, not obtained by parsing the peer's URI or resolving a name.
     dials.set(dials.get() + 1);
@@ -279,6 +325,14 @@ async fn relay_datagrams(
     // Sequential echo fixture only: no implied unordered QUIC behavior,
     // retransmissions or general UDP proxy lifetime policy.
     while let Some(packet) = reader.next_datagram().await? {
+        gate.charge(
+            channel,
+            flow,
+            stream_id,
+            Direction::Receive,
+            packet.len(),
+            elapsed_ms(start),
+        )?;
         received.admit(packet.len())?;
         if socket.send(&packet).await? != packet.len() {
             return Err(FixtureError::Body);
@@ -286,10 +340,34 @@ async fn relay_datagrams(
         let length = timeout(UDP_WAIT, socket.recv(&mut echo))
             .await
             .map_err(|_| FixtureError::Closed)??;
+        gate.charge(
+            channel,
+            flow,
+            stream_id,
+            Direction::Send,
+            length,
+            elapsed_ms(start),
+        )?;
         sent.admit(length)?;
         send_capsule(&mut stream, udp_payload(&echo[..length])?).await?;
     }
     stream.send_data(Bytes::new(), true)?;
+    gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+    assert_eq!(
+        gate.usage(Direction::Receive),
+        Usage {
+            records: received.count as u64,
+            bytes: received.bytes as u64
+        }
+    );
+    assert_eq!(
+        gate.usage(Direction::Send),
+        Usage {
+            records: sent.count as u64,
+            bytes: sent.bytes as u64
+        }
+    );
+    gate.shutdown(channel)?;
     Ok(UdpRelayReceipt {
         received,
         sent,
@@ -322,6 +400,7 @@ async fn relay_udp(
     }
     let mut h2 = builder.handshake(tls).await?;
     let (request, respond) = h2.accept().await.ok_or(FixtureError::Closed)??;
+    let control_stream_id = u64::from(request.body().stream_id().as_u32());
     let control = relay_request(request, respond, CONNECT_UDP);
     tokio::pin!(control);
     let session = tokio::select! {
@@ -331,7 +410,7 @@ async fn relay_udp(
     };
     let (request, respond) = h2.accept().await.ok_or(FixtureError::Closed)??;
     h2.graceful_shutdown();
-    let transfer = relay_datagrams(session, request, respond, target, dials);
+    let transfer = relay_datagrams(session, control_stream_id, request, respond, target, dials);
     tokio::pin!(transfer);
     let receipt = tokio::select! {
         biased;
@@ -436,6 +515,7 @@ async fn client_udp(
             .header(header::CONTENT_LENGTH, HELLO_LEN)
             .body(())?;
         let (response, mut stream) = h2.send_request(headers, false)?;
+        let control_stream_id = u64::from(stream.stream_id().as_u32());
         stream.send_data(Bytes::copy_from_slice(&control.request()), true)?;
         let response = response.await?;
         if response.status() != StatusCode::OK || !exact_headers(response.headers(), ACCEPT_LEN) {
@@ -457,6 +537,10 @@ async fn client_udp(
         {
             return Err(FixtureError::Request);
         }
+        let start = Instant::now();
+        let stream_id = u64::from(stream.stream_id().as_u32());
+        let mut gate = SessionGate::new(session, control_stream_id, flow_policy(mode, true), 0)?;
+        let flow = gate.open(channel, stream_id, FlowKind::UdpCapsule, elapsed_ms(start))?;
         let mut reader = CapsuleReader::new(response.into_body());
         // One bounded unknown capsule and one unknown context MUST NOT cause
         // a UDP send. No application data is carried in these fixtures.
@@ -494,8 +578,24 @@ async fn client_udp(
         for packet in packets(mode) {
             // Deliberately allow a fixture-only over-budget input to test
             // relay rejection; no uncontrolled network destination.
+            gate.charge(
+                channel,
+                flow,
+                stream_id,
+                Direction::Send,
+                packet.len(),
+                elapsed_ms(start),
+            )?;
             send_capsule(&mut stream, udp_payload(&packet)?).await?;
             let echoed = reader.next_datagram().await?.ok_or(FixtureError::Closed)?;
+            gate.charge(
+                channel,
+                flow,
+                stream_id,
+                Direction::Receive,
+                echoed.len(),
+                elapsed_ms(start),
+            )?;
             if packet != echoed {
                 return Err(FixtureError::Body);
             }
@@ -506,6 +606,22 @@ async fn client_udp(
         if reader.next_datagram().await?.is_some() {
             return Err(FixtureError::Body);
         }
+        gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+        assert_eq!(
+            gate.usage(Direction::Receive),
+            Usage {
+                records: received.count as u64,
+                bytes: received.bytes as u64
+            }
+        );
+        assert_eq!(
+            gate.usage(Direction::Send),
+            Usage {
+                records: sent.count as u64,
+                bytes: sent.bytes as u64
+            }
+        );
+        gate.shutdown(channel)?;
         confirmed.send(()).map_err(|_| FixtureError::Closed)?;
         Ok(UdpClientReceipt {
             received,
@@ -725,7 +841,10 @@ async fn datagram_count_and_byte_budgets_are_independent_and_bounded() {
     for mode in [UdpMode::CountLimit, UdpMode::ByteLimit] {
         let outcome = exercise(mode).await;
         assert!(outcome.client.is_err());
-        assert!(matches!(outcome.relay, Err(FixtureError::Body)));
+        assert!(matches!(
+            outcome.relay,
+            Err(FixtureError::Resource(ResourceError::Budget))
+        ));
         assert_eq!(outcome.dials, 1);
         assert!(outcome.echo.count <= MAX_DATAGRAMS);
         assert!(outcome.echo.bytes <= MAX_BYTES);
@@ -736,6 +855,19 @@ async fn datagram_count_and_byte_budgets_are_independent_and_bounded() {
             assert_eq!(outcome.echo.bytes, (MAX_BYTES / MAX_UDP) * MAX_UDP);
         }
     }
+}
+
+#[tokio::test]
+async fn client_resource_limit_prevents_fifth_capsule_send() {
+    let outcome = exercise(UdpMode::ClientBudget).await;
+    assert!(matches!(
+        outcome.client,
+        Err(FixtureError::Resource(ResourceError::Budget))
+    ));
+    assert!(outcome.relay.is_err());
+    assert_eq!(outcome.dials, 1);
+    assert_eq!(outcome.echo.count, 4);
+    assert_eq!(outcome.echo.bytes, 128);
 }
 
 #[tokio::test]

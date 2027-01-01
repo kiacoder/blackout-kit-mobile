@@ -525,6 +525,41 @@ routing or release capability. Remaining real H3 IP and default-off
 host transport adapter, protected socket enforcement and physical device
 tests are separate gates.
 
+## Guarded host route preflight and scoped TCP ownership
+
+The normal-source host.rs adapter is the first actual socket entry seam,
+not a test-only simulation. A host issues a numeric relay endpoint,
+nonzero route-generation identity and finite monotonic lifetime (private
+five-minute ceiling, not a shipping reconnect recommendation).
+The authority's watch sender is closed on revoke/drop; clones of the permit
+cannot be revived or retargeted. A real TCP socket must be constructed
+before the trusted platform binder protects AND binds the exact original
+unconnected socket. The binder must not connect, own, or retain that socket
+or its duplicate. Refusal closes it and prevents dialing. The permit is
+rechecked after binder and connect; numeric address only, no default
+route fallback/DNS, kernel peer checked, bounded connect wait.
+
+A scoped owner future retains the connection and is cancelled by route
+revocation or the permit's monotonic deadline. No retry, polling loop or
+detached ownership is provided. A trusted host must not return a socket or
+spawn a detached I/O task from the scoped owner. Android needs a real
+VpnService.protect and Network.bindSocket adapter with current physical
+network/service owner validation (existing Kotlin BANE gate), not a
+no-op callback. This is a platform contract and actual local socket
+lifecycle proof, not an assertion of real Android route protection.
+
+Six host tests use a real local TCP bind/echo to match the binder's local
+socket address against the target's observed peer. Denied or revoked
+routes and invalid endpoint/lifetime/timeout never dial; binder-triggered
+revocation after bind prevents connect; revocation and expiry during
+a blocked read cancel the scope and the target observes TCP EOF. Dropped
+authority and expired permits cannot be reused. Test binder binds only to
+loopback, does not claim Android protection. Six focused tests passed ten
+runs (60/60); full locked offline Rust 96/96 and Clippy all-targets
+-D warnings/formatting passed. No dependency change, app configuration
+or JNI promotion. Next: bind actual verified TLS/H2 control/data owner to
+this scope; Android socket binder and device evidence remain separate.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

@@ -547,6 +547,37 @@ proof, not deployed mobile VPN or measured throughput/thermal evidence.
 Exact 4ee508e draft CI six of eight succeeded, native Go/iOS still running
 when checked. No additional push, merge or release.
 
+## Shift guarded host socket owner
+
+Exact draft 4ee508e completed all eight hosted checks including unsigned
+iOS 53190446951. Draft advanced by normal fast-forward to resource
+admission commit 5a54d5e; fresh factory, native host, supply, quality and
+Rust Android checks passed, Go/Tests pending and iOS queued when checked.
+No release or merge.
+
+The normal-source Shift host.rs adapter introduces a trusted platform
+socket binder contract and one-way route authority/permit. Numeric
+enrolled endpoint, opaque host route generation, finite monotonic expiry;
+reject unspecified/multicast/broadcast addresses, invalid port/lifetime,
+and invalid connection timeout. Actual Tokio TCP socket is created first,
+then the platform must protect and bind the original unconnected socket,
+then authorization is rechecked before the exact numeric connect. No DNS
+or direct fallback. Kernel peer address is checked. A closed watch channel
+revokes all permit clones, dropping the pending connection or scoped
+session future; expiry is a monotonic timer, not a periodic probe. Binder
+must be trusted, and connection owner must retain all I/O within its scope,
+without returning a socket or spawning detached ownership.
+
+Six host tests on actual loopback cover pre-connect bind/source identity,
+denial before any target dial, revival refusal, revocation during binding,
+active session revocation/expiry with target EOF, and expired/dropped
+authority. Ten consecutive runs (60/60); full locked offline Rust 96/96,
+Clippy all-targets -D warnings and rustfmt pass. No added dependencies.
+The test binder only demonstrates actual local bind/ownership; Android
+VpnService.protect plus Network.bindSocket is not implemented in this
+Rust adapter yet. No mobile route changed, no live tunnel or release
+promotion. Next connection owner is authenticated TLS/H2 transport.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

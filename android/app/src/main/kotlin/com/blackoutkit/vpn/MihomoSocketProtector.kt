@@ -74,32 +74,40 @@ internal class MihomoSocketProtector(
             }
             val request = socket.inputStream.read()
             val descriptors = socket.ancillaryFileDescriptors.orEmpty()
-            try {
-                val valid = request == REQUEST && descriptors.size == 1
-                val protected =
-                    if (valid) {
-                        ParcelFileDescriptor.dup(descriptors.single()).use { protectSocket(it.fd) }
-                    } else {
-                        malformed.incrementAndGet()
-                        false
-                    }
-                if (protected) {
-                    accepted.incrementAndGet()
-                } else if (valid) {
-                    denied.incrementAndGet()
-                }
-                socket.outputStream.write(if (protected) ACK else 0)
-            } finally {
-                descriptors.forEach { descriptor ->
-                    runCatching { Os.close(descriptor) }
-                }
-            }
+            handleRequest(socket, request, descriptors)
         } catch (_: IOException) {
             ioFailed.incrementAndGet()
             // Missing acknowledgement causes the native dial to fail closed.
         } catch (_: SecurityException) {
             securityFailed.incrementAndGet()
             // No fallback to an unprotected socket.
+        }
+    }
+
+    private fun handleRequest(
+        socket: LocalSocket,
+        request: Int,
+        descriptors: Array<out java.io.FileDescriptor>,
+    ) {
+        try {
+            val valid = request == REQUEST && descriptors.size == 1
+            val protected =
+                if (valid) {
+                    ParcelFileDescriptor.dup(descriptors.single()).use { protectSocket(it.fd) }
+                } else {
+                    malformed.incrementAndGet()
+                    false
+                }
+            if (protected) {
+                accepted.incrementAndGet()
+            } else if (valid) {
+                denied.incrementAndGet()
+            }
+            socket.outputStream.write(if (protected) ACK else 0)
+        } finally {
+            descriptors.forEach { descriptor ->
+                runCatching { Os.close(descriptor) }
+            }
         }
     }
 

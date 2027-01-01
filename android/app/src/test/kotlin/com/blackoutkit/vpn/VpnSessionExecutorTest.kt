@@ -235,9 +235,15 @@ class VpnSessionExecutorTest {
         assertTrue(completed.await(2, TimeUnit.SECONDS))
         executor.stop(cleanup = {}, complete = { _, _ -> closed.countDown() }, close = true)
         assertTrue(closed.await(2, TimeUnit.SECONDS))
-        assertEquals(null, executor.start(cleanup = {}, start = { true }, complete = {},
-            finished = { events.add("refused") }))
+        assertEquals(
+            null,
+            executor.start(
+                cleanup = {},
+                start = { true },
+                complete = {},
+                finished = { events.add("refused") },
+            ),
+        )
         assertEquals(listOf("finished", "complete"), events.toList())
     }
-
 }

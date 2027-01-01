@@ -15,6 +15,84 @@ Status: development milestone, not a released build. Published version: v1.19.4 
 
 OpenVPN and Mihomo first. Track evidence in [engine acceptance](OPENVPN_MIHOMO_ACCEPTANCE.md) and retain the [competitive feature matrix](COMPETITIVE_FEATURE_MATRIX.md) for later expansion.
 
+## BANE and Blackout Shift (2027-01-01 design direction)
+
+Maintainer priority: finish existing v1.20.0 engineering work, then introduce
+BANE (Blackout Adaptive Network Engine) and Blackout Shift (provisional
+protocol name). Both must meet the production acceptance gates; do not claim
+universal censorship resistance or ship an experimental transport as stable.
+The existing Android engine paths, configuration formats and offline behavior
+remain supported. No device VPN settings, external relay or signing identity
+has been changed by this planning work.
+
+### BANE: network-aware connection policy
+
+1. Bind measurement evidence to a local, coarse network context and network
+   generation. Keep mobile data and home/office Wi-Fi histories separate;
+   fiber is not inferable solely from Android reporting Wi-Fi. Do not collect
+   location, SSID, IMSI, or telemetry. Allow optional local user-selected
+   labels. Discard stale evidence when a network changes during a probe.
+2. Separate DNS resolution, TCP/UDP reachability, authenticated TLS, engine
+   readiness and genuine tunneled application traffic. Treat unknown evidence
+   differently from failure. Preserve existing engine capability admission,
+   verified site checks, protected sockets, cancellation and kill switch.
+3. Rank eligible candidates by fresh, verified network-specific success and
+   reliability, then latency and energy cost. Bound concurrency, duration,
+   bytes and retry attempts. Never mark a TCP handshake or local SOCKS
+   greeting as a working VPN, or silently route users directly.
+4. Recover on verified network change/degradation; use hysteresis, limited
+   retries and rollback of failed candidates. A working session is not
+   interrupted by speculative background optimization.
+
+### Blackout Shift: experimental native client and cooperating relay
+
+- Standards-based authenticated TLS 1.3/HTTP2 TCP and QUIC/HTTP3 transports,
+  evaluated with [CONNECT-IP](https://www.rfc-editor.org/rfc/rfc9484.html)
+  and [CONNECT-UDP](https://www.rfc-editor.org/rfc/rfc9298.html). Define a
+  versioned, bounded session/control protocol, authenticated negotiation,
+  replay protection and continuity; do not invent cryptographic primitives.
+- Signed, expiring, rollback-safe endpoint inventory, real independently
+  reachable relay addresses and authenticated same-service migration.
+  Source-address spoofing is not an alternate route; an IP block needs an
+  actually reachable endpoint. Do not bypass certificate/hostname checks.
+- Support ECH only where a cooperating endpoint actually offers it;
+  evaluate transport-specific packet sizing or other techniques separately
+  with standards-compatible handshakes. No claims from DNS/TCP success alone.
+- No native data path promotion before IPv4/IPv6, DNS, TCP/UDP, socket
+  protection, session cleanup, malformed-input and replay tests. If no
+  authorized relay is reachable, report it and remain fail closed.
+- Historical Blackout Windows docs identify patterniha SNI-Spoofing,
+  Cloudflare clean-IP testing, Xray TLS fragmentation and MHRV relay.
+  Exact wartime configuration and present-day efficacy are unverified.
+  Evidence: [Cloudflare's Q2 2025 outage report](https://blog.cloudflare.com/q2-2025-internet-disruption-summary/),
+  [OONI's Iran observations](https://explorer.ooni.org/findings/2025-iran-blocked-whatsapp-amid-war-with-israel),
+  and [FOCI 2026 measurement study](https://www.petsymposium.org/foci/2026/foci-2026-0016.php).
+  A complete cutoff without any cooperating reachable relay is not solvable
+  in client software.
+
+### Performance and thermal release gates (both tracks)
+
+Use paired baseline/candidate runs on the same device, network and authorized
+endpoint, cold-start and sustained traffic, repeat with controlled losses
+and handovers. Track time to first verified traffic, median/p95/p99 RTT,
+loss/jitter, upload/download goodput, reconnect time, CPU, peak and sustained
+RSS, battery/energy, Android thermal status and temperature where available.
+Record sample counts, duration, OS, device class and ambient/test conditions.
+Do not claim speed from a ping or deliver an improvement that causes thermal
+throttling, battery regressions or unprotected traffic. Back off optional
+probing on thermal pressure, bound allocation/queues, keep packet handling
+native and avoid running all engines concurrently. Compare against actual
+v1.19.4 and the accepted v1.20.0 baseline; establish numerical thresholds
+from measured device evidence before promotion.
+
+Order: existing v1.20.0 quality/build/security/device gates -> BANE evidence
+and ranking -> bounded lab recovery -> Shift protocol specification and
+interoperability prototype -> controlled simulated failures -> authorized
+physical Android fiber/mobile acceptance -> independent security and
+performance review -> explicit release approval. Maintain the draft PR and
+separate acceptance receipts; no release tag or default-on new engine before
+the gates are met.
+
 ## Workstreams and gates
 
 | Phase | Deliverables | Required acceptance | State |

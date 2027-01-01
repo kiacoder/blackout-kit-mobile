@@ -9,6 +9,7 @@ internal object LocalSocksReadiness {
     /** How long to wait between attempts while the engine is still binding. */
     private const val RETRY_INTERVAL_MS = 100L
     private const val ATTEMPT_TIMEOUT_MS = 750L
+    private const val NANOS_PER_MILLI = 1_000_000L
     private const val SOCKS_VERSION = 0x05
     private const val NO_AUTH_METHOD = 0x00
 
@@ -38,10 +39,11 @@ internal object LocalSocksReadiness {
         while (deadline - System.nanoTime() > 0) {
             val now = System.nanoTime()
             val attemptDeadline =
-                now + minOf(
-                    (deadline - now).coerceAtLeast(0),
-                    TimeUnit.MILLISECONDS.toNanos(ATTEMPT_TIMEOUT_MS),
-                )
+                now +
+                    minOf(
+                        (deadline - now).coerceAtLeast(0),
+                        TimeUnit.MILLISECONDS.toNanos(ATTEMPT_TIMEOUT_MS),
+                    )
             if (attempt(host, port, attemptDeadline, auth) && deadline - System.nanoTime() > 0) return true
             val remaining = deadline - System.nanoTime()
             if (remaining <= TimeUnit.MILLISECONDS.toNanos(RETRY_INTERVAL_MS) || !pauseBeforeRetry(remaining)) break
@@ -62,10 +64,13 @@ internal object LocalSocksReadiness {
         val remaining = deadline - System.nanoTime()
         if (remaining <= 0) throw java.net.SocketTimeoutException("Readiness deadline exceeded")
         // Round up a partial millisecond rather than setting SO_TIMEOUT=0.
-        return ((remaining + 999_999) / 1_000_000).coerceAtLeast(1).toInt()
+        return ((remaining + NANOS_PER_MILLI - 1) / NANOS_PER_MILLI).coerceAtLeast(1).toInt()
     }
 
-    private fun readBeforeDeadline(socket: Socket, deadline: Long): Int {
+    private fun readBeforeDeadline(
+        socket: Socket,
+        deadline: Long,
+    ): Int {
         socket.soTimeout = remainingMillis(deadline)
         return socket.getInputStream().read()
     }

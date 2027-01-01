@@ -160,32 +160,14 @@ object EngineRunner {
         get() =
             if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.successfulRequests() ?: 0 else 0
 
-    fun directProtectionDiagnostics(): String? =
-        if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.diagnosticCounts() else null
+    @get:JvmName("directProtectionDiagnostics")
+    val directProtectionDiagnostics: String?
+        get() = if (BuildConfig.ENABLE_MIHOMO_DIRECT_TUN) socketProtector?.diagnosticCounts() else null
 
     /** Only the separately staged emulator diagnostic build can emit this. */
-    fun directHookTraceDiagnostics(): String? {
-        if (!BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) return null
-        val trace = directHookTraceFile ?: return null
-        return try {
-            if (!isPrivateEnginePath(trace) || !trace.isFile) return null
-            val bytes = trace.inputStream().use { input ->
-                val buffer = ByteArray(257)
-                var size = 0
-                while (size < buffer.size) {
-                    val count = input.read(buffer, size, buffer.size - size)
-                    if (count <= 0) break
-                    size += count
-                }
-                buffer.copyOf(size)
-            }
-            HookTraceSummary.parse(bytes)
-        } catch (_: java.io.IOException) {
-            null
-        } catch (_: SecurityException) {
-            null
-        }
-    }
+    @get:JvmName("directHookTraceDiagnostics")
+    val directHookTraceDiagnostics: String?
+        get() = if (BuildConfig.ENABLE_MIHOMO_HOOK_TRACE) readHookTrace(directHookTraceFile) else null
 
     fun start(
         context: Context,
@@ -541,15 +523,11 @@ object EngineRunner {
         socketProtector?.stop()
         socketProtector = null
         directReadyFile?.let { marker ->
-            check(isPrivateEnginePath(marker) && (!marker.exists() || (marker.isFile && marker.delete()))) {
-                "Direct readiness marker cleanup failed"
-            }
+            removeOwnedMarker(marker, "Direct readiness marker cleanup failed")
             directReadyFile = null
         }
         directHookTraceFile?.let { trace ->
-            check(isPrivateEnginePath(trace) && (!trace.exists() || (trace.isFile && trace.delete()))) {
-                "Direct hook trace cleanup failed"
-            }
+            removeOwnedMarker(trace, "Direct hook trace cleanup failed")
             directHookTraceFile = null
         }
         configOwner.release()
@@ -631,6 +609,42 @@ object EngineRunner {
 
     /** Directory the engine reads its config from; the probe writes here too. */
     internal fun configDirectory(context: Context): File = configDir(context)
+}
+
+private const val HOOK_TRACE_READ_LIMIT = 257 // One byte beyond the parser cap rejects oversized traces.
+
+private fun readHookTrace(trace: File?): String? =
+    try {
+        if (trace != null && isPrivateEnginePath(trace) && trace.isFile) {
+            HookTraceSummary.parse(readBoundedHookTrace(trace))
+        } else {
+            null
+        }
+    } catch (_: java.io.IOException) {
+        null
+    } catch (_: SecurityException) {
+        null
+    }
+
+private fun readBoundedHookTrace(trace: File): ByteArray =
+    trace.inputStream().use { input ->
+        val buffer = ByteArray(HOOK_TRACE_READ_LIMIT)
+        var size = 0
+        while (size < buffer.size) {
+            val count = input.read(buffer, size, buffer.size - size)
+            if (count <= 0) break
+            size += count
+        }
+        buffer.copyOf(size)
+    }
+
+private fun removeOwnedMarker(
+    file: File,
+    failureMessage: String,
+) {
+    check(isPrivateEnginePath(file) && (!file.exists() || (file.isFile && file.delete()))) {
+        failureMessage
+    }
 }
 
 private fun configDir(context: Context): File =

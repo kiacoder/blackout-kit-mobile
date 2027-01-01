@@ -1,3 +1,32 @@
+# Current status - 2027-01-01 (v1.20.0 draft)
+
+The published stable release remains v1.19.4. Work continues in draft
+[PR #29](https://github.com/kiacoder/blackout-kit-mobile/pull/29), not a
+production release. At development base 2805723, the Kotlin quality workflow
+failed with 31 ktlint and 14 Detekt findings. Reproduced locally using the
+hash-pinned CLI versions. The targeted formatting, ownership/readiness
+refactoring and diagnostic bounds now pass both tools without suppressions.
+The existing private Java instrumentation diagnostic method names are retained.
+
+Fresh local Android Gradle debug unit suite: 154/154 tests, 27 XML suites,
+zero failures/errors/skips. Debug AndroidTest Java compilation also completed.
+Initial offline attempt was blocked by three uncached AndroidX test AARs;
+normal resolution obtained them, then mobile_scanner incremental compilation
+had a local cache-close failure. The final offline retry succeeded with one
+worker, quoted -Pkotlin.incremental=false and
+-Pkotlin.compiler.execution.strategy=in-process, no dependency changes.
+This is a JVM/compile gate, not a connected-device test or proof of traffic.
+Hosted verification of the repair is pending. No Android device was attached
+and no APK was installed or released.
+
+Maintainer direction: finish existing v1.20.0 acceptance, then develop BANE
+(Blackout Adaptive Network Engine) and the provisional Blackout Shift
+protocol. See [v1.20.0 plan](docs/V1_20_0_PLAN.md#bane-and-blackout-shift-2027-01-01-design-direction).
+Speed, low sustained latency, battery and thermal safety are explicit
+acceptance requirements. These two systems are planned, not implemented.
+
+Historical checkpoints follow.
+
 # Current status — 2026-12-02
 
 ## v1.20.0 development checkpoint

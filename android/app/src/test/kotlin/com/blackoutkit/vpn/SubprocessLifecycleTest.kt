@@ -14,7 +14,9 @@ class SubprocessLifecycleTest {
     @Test
     fun monitorStopConfirmsExitAcrossOneHundredReplacements() {
         val monitor = OwnedEngineMonitor()
-        val exits = java.util.concurrent.atomic.AtomicInteger()
+        val exits =
+            java.util.concurrent.atomic
+                .AtomicInteger()
         repeat(100) {
             val entered = java.util.concurrent.CountDownLatch(1)
             monitor.start { cancelled ->

@@ -217,10 +217,11 @@ class OpenVpnSessionTest {
         val session = OpenVpnSession(fake) { true }
         val completed = CountDownLatch(1)
         val result = AtomicBoolean(false)
-        val waiter = Thread {
-            result.set(session.awaitConnected(2000))
-            completed.countDown()
-        }
+        val waiter =
+            Thread {
+                result.set(session.awaitConnected(2000))
+                completed.countDown()
+            }
         session.start()
         try {
             assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
@@ -251,10 +252,11 @@ class OpenVpnSessionTest {
             val session = OpenVpnSession(fake, current = current::get)
             val completed = CountDownLatch(1)
             val result = AtomicBoolean(true)
-            val waiter = Thread {
-                result.set(session.awaitConnected(2000))
-                completed.countDown()
-            }
+            val waiter =
+                Thread {
+                    result.set(session.awaitConnected(2000))
+                    completed.countDown()
+                }
             session.start()
             try {
                 assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
@@ -285,7 +287,6 @@ class OpenVpnSessionTest {
         }
     }
 
-
     @Test
     fun matchedCallbackToReadinessObservation() {
         // This is a host observation, not a timing-sensitive pass criterion.
@@ -298,23 +299,24 @@ class OpenVpnSessionTest {
             val result = AtomicBoolean(false)
             val returned = AtomicLong(0)
             val legacyEnded = CountDownLatch(1)
-            val waiter = Thread {
-                val ok =
-                    if (eventDriven) {
-                        session.awaitConnected(2000)
-                    } else {
-                        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
-                        while (session.link() == OpenVpnSession.Link.RECOVERING &&
-                            System.nanoTime() < deadline
-                        ) {
-                            legacyEnded.await(50, TimeUnit.MILLISECONDS)
+            val waiter =
+                Thread {
+                    val ok =
+                        if (eventDriven) {
+                            session.awaitConnected(2000)
+                        } else {
+                            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2)
+                            while (session.link() == OpenVpnSession.Link.RECOVERING &&
+                                System.nanoTime() < deadline
+                            ) {
+                                legacyEnded.await(50, TimeUnit.MILLISECONDS)
+                            }
+                            session.isConnected()
                         }
-                        session.isConnected()
-                    }
-                returned.set(System.nanoTime())
-                result.set(ok)
-                completed.countDown()
-            }
+                    returned.set(System.nanoTime())
+                    result.set(ok)
+                    completed.countDown()
+                }
             session.start()
             try {
                 assertTrue(fake.entered.await(1, TimeUnit.SECONDS))
@@ -350,11 +352,11 @@ class OpenVpnSessionTest {
                 old.add(observe(false))
             }
         }
+
         fun stats(values: List<Long>): String {
             val sorted = values.sorted()
             return "min_ns=${sorted.first()} median_ns=${sorted[7]} max_ns=${sorted.last()}"
         }
         println("OPENVPN_READINESS_HOST_OBSERVATION pairs=15 legacy ${stats(old)} current ${stats(current)}")
     }
-
 }

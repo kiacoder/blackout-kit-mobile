@@ -345,26 +345,27 @@ class BlackoutVpnService : VpnService() {
         val disposeHandoff: () -> Unit = {
             request.openVpnProfileToken?.let(OpenVpnProfileHandoff::discard)
         }
-        val accepted = sessions.start(cleanup = ::teardown, start = { ticket ->
-            when {
-                !EngineSessionAdmission.process.claim(sessionOwner) ->
-                    setupFailure(
-                        ticket,
-                        "Another engine session is active or awaiting cleanup. Stop it before connecting.",
-                    )
-                request.dnsOnly -> dns.establishDnsOnly(request.dnsServers, request.displayName, ticket)
-                request.protocol == "openvpn" -> openVpn.establish(request, ticket)
-                request.nativeConfig != null -> native.establishNative(request, request.nativeConfig, ticket)
-                else -> proxy.establish(request, ticket)
-            }
-        }, complete = { ok ->
-            clearConnectResultCallback(completion)
-            completion?.invoke(ok)
-            if (!ok) {
-                notifyStatus("error")
-                if (!cleanupPending) finishService(startId)
-            }
-        }, finished = disposeHandoff)
+        val accepted =
+            sessions.start(cleanup = ::teardown, start = { ticket ->
+                when {
+                    !EngineSessionAdmission.process.claim(sessionOwner) ->
+                        setupFailure(
+                            ticket,
+                            "Another engine session is active or awaiting cleanup. Stop it before connecting.",
+                        )
+                    request.dnsOnly -> dns.establishDnsOnly(request.dnsServers, request.displayName, ticket)
+                    request.protocol == "openvpn" -> openVpn.establish(request, ticket)
+                    request.nativeConfig != null -> native.establishNative(request, request.nativeConfig, ticket)
+                    else -> proxy.establish(request, ticket)
+                }
+            }, complete = { ok ->
+                clearConnectResultCallback(completion)
+                completion?.invoke(ok)
+                if (!ok) {
+                    notifyStatus("error")
+                    if (!cleanupPending) finishService(startId)
+                }
+            }, finished = disposeHandoff)
         if (accepted == null) disposeHandoff()
     }
 

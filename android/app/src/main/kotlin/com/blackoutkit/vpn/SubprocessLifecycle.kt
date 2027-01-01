@@ -1,6 +1,7 @@
 package com.blackoutkit.vpn
 
 private const val PROCESS_NANOS_PER_MILLI = 1_000_000L
+private const val MONITOR_MAX_STOP_MS = 10_000L
 
 /** Process lifecycle rules shared by the Android runner and JVM tests. */
 internal class SubprocessLifecycle(
@@ -115,7 +116,6 @@ internal class SubprocessLifecycle(
     ): Boolean = waitFor(process, timeoutMs)
 }
 
-
 /** Serialized owner of one monitor thread; retain the handle until it exits. */
 internal class OwnedEngineMonitor {
     private var thread: Thread? = null
@@ -123,10 +123,13 @@ internal class OwnedEngineMonitor {
 
     fun start(run: (java.util.concurrent.atomic.AtomicBoolean) -> Unit) {
         check(thread == null) { "Previous engine monitor cleanup pending" }
-        val flag = java.util.concurrent.atomic.AtomicBoolean(false)
-        val worker = Thread({ run(flag) }, "blackout-engine-monitor").apply {
-            isDaemon = true
-        }
+        val flag =
+            java.util.concurrent.atomic
+                .AtomicBoolean(false)
+        val worker =
+            Thread({ run(flag) }, "blackout-engine-monitor").apply {
+                isDaemon = true
+            }
         cancelled = flag
         thread = worker
         worker.start()
@@ -134,12 +137,25 @@ internal class OwnedEngineMonitor {
 
     /** Cancellation is not proof of exit; a timed-out handle remains owned. */
     fun stop(timeoutMs: Long = 500): Boolean {
-        require(timeoutMs in 1..10_000)
-        val worker = thread ?: return true
-        cancelled?.set(true)
-        worker.interrupt()
-        if (worker === Thread.currentThread()) return false
-        val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        require(timeoutMs in 1..MONITOR_MAX_STOP_MS)
+        val worker = thread
+        return if (worker == null) {
+            true
+        } else {
+            cancelled?.set(true)
+            worker.interrupt()
+            worker !== Thread.currentThread() && drainWorker(worker, timeoutMs)
+        }
+    }
+
+    private fun drainWorker(
+        worker: Thread,
+        timeoutMs: Long,
+    ): Boolean {
+        val deadline =
+            System.nanoTime() +
+                java.util.concurrent.TimeUnit.MILLISECONDS
+                    .toNanos(timeoutMs)
         var interrupted = Thread.interrupted()
         try {
             while (worker.isAlive) {
@@ -147,7 +163,7 @@ internal class OwnedEngineMonitor {
                 if (remaining <= 0) return false
                 try {
                     // Positive rounding prevents an accidental unbounded join.
-                    worker.join((remaining + 999_999) / 1_000_000)
+                    worker.join((remaining + PROCESS_NANOS_PER_MILLI - 1) / PROCESS_NANOS_PER_MILLI)
                 } catch (_: InterruptedException) {
                     interrupted = true
                 }

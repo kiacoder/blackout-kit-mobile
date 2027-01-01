@@ -29,6 +29,7 @@ internal class OpenVpnSession(
     }
 
     private val ended = CountDownLatch(1)
+
     // Coalesce state changes; callbacks never wait for queue capacity.
     private val readinessChanges = ArrayBlockingQueue<Unit>(1)
     private val connected = AtomicBoolean(false)
@@ -100,12 +101,11 @@ internal class OpenVpnSession(
 
     fun awaitConnected(timeoutMs: Long): Boolean {
         val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs.coerceAtLeast(0))
-        while (true) {
-            val remaining = deadline - System.nanoTime()
-            if (remaining <= 0) return false
+        var remaining = deadline - System.nanoTime()
+        while (remaining > 0) {
             when (link()) {
                 Link.CONNECTED -> return deadline - System.nanoTime() > 0
-                Link.ENDED -> return false
+                Link.ENDED -> break
                 Link.RECOVERING -> {
                     // Native callbacks wake us immediately. Keep a bounded
                     // wait for external ticket invalidation, which has no
@@ -116,7 +116,9 @@ internal class OpenVpnSession(
                     )
                 }
             }
+            remaining = deadline - System.nanoTime()
         }
+        return false
     }
 
     /** Retain ownership if native cancellation does not settle. Never close TUN underneath JNI. */

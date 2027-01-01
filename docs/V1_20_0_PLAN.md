@@ -44,6 +44,19 @@ has been changed by this planning work.
    retries and rollback of failed candidates. A working session is not
    interrupted by speculative background optimization.
 
+**Foundation checkpoint (2027-01-01):** an offline, bounded BANE evidence
+ledger is implemented in lib/services/bane_evidence_ledger.dart. Caller
+supplied opaque identities are isolated; activation invalidates all in-flight
+tickets, even when returning to an earlier identity. Unknown identities
+never carry history into the next activation. Separate tunneled HTTPS and
+UDP rankings use fresh measured outcomes, not TCP/engine-readiness success.
+Fifteen focused synthetic tests cover isolation, old/foreign/duplicate
+tickets, expiry, stage independence, unknown outcomes, bounded history and
+ranking. It has no production call sites, network/identity collection, vault
+storage, or background polling. The actual platform adapter must prove
+upstream binding before recording evidence; session recovery and handover
+are not implemented by this ledger.
+
 ### BANE Smart Handover and Iran-specific acceptance cases
 
 Use Android's public ConnectivityManager network callbacks and, with user

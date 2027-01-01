@@ -16,14 +16,15 @@ had a local cache-close failure. The final offline retry succeeded with one
 worker, quoted -Pkotlin.incremental=false and
 -Pkotlin.compiler.execution.strategy=in-process, no dependency changes.
 This is a JVM/compile gate, not a connected-device test or proof of traffic.
-Hosted verification of the repair is pending. No Android device was attached
+Hosted code quality and Android tests subsequently passed on 152ec51. No Android device was attached
 and no APK was installed or released.
 
 Maintainer direction: finish existing v1.20.0 acceptance, then develop BANE
 (Blackout Adaptive Network Engine) and the provisional Blackout Shift
 protocol. See [v1.20.0 plan](docs/V1_20_0_PLAN.md#bane-and-blackout-shift-2027-01-01-design-direction).
 Speed, low sustained latency, battery and thermal safety are explicit
-acceptance requirements. These two systems are planned, not implemented.
+acceptance requirements. BANE now has an offline evidence/ranking foundation;
+runtime integration and Blackout Shift remain unimplemented.
 
 ## Dependency/security refresh after exact 61a176b CI
 
@@ -83,6 +84,37 @@ fresh OSV checks. Unsigned iOS workflow remained in progress at the check.
 The BANE plan now also records Smart Handover, fiber/mobile, Google OTP and
 Gemini troubleshooting scenarios. These are prospective acceptance gates,
 not network measurements or claims of account/service eligibility.
+
+## Hosted dependency gate and BANE evidence foundation
+
+On exact [152ec51](https://github.com/kiacoder/blackout-kit-mobile/commit/152ec51c3e08abfb105700618693edf15fa4c6de), all nine hosted workflows passed at the 2027-01-01 21:30 Tehran check, including Tests (Android lint), Rust Android, native host and code quality.
+The four clean Go candidate builds, independent byte comparison, isolated
+candidate APK packaging, fresh native advisory report and downloaded APK
+audit passed [workflow 53175307295](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53175307295).
+Rust dependency policy, workflow security, dependency review, PR OSV and
+binary inventory passed [workflow 53175307808](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53175307808);
+the full OSV job was skipped on this PR. The [unsigned iOS build](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53175307324) also passed; this is not signed device acceptance.
+This qualifies candidate build/security checks, not new default engines,
+physical-device traffic or a release.
+
+The initial BANE ledger (lib/services/bane_evidence_ledger.dart) is
+pure Dart and deliberately not wired to the production connection flow.
+It uses process-local opaque upstream identities and monotonic time,
+invalidates outstanding probe tickets on every network activation, separates
+seven evidence stages, and never learns from cancelled/unsupported probes.
+Known upstream history is limited to four identities, each with 128
+candidate records and eight samples per stage; an additional ephemeral
+unknown network bucket is never retained across activations. At most eight
+outstanding probe tickets (30-second deadline); 12-hour evidence freshness.
+The ledger ranks an already-admitted shortlist by prior tunneled success,
+reliability, successful sample count and measured median latency, separately
+for HTTPS and UDP. No TCP handshake or engine readiness can imply
+tunneled success. No identity collection, persistence, network/radio action,
+traffic monitoring or background polling is introduced. Real protected
+socket binding, per-engine capability checks, smart handover, thermal/data
+policy and device acceptance are still gates. Fifteen focused test cases
+passed on Windows, and full Flutter regression passed 761/761 with analyzer clean; these are synthetic and do not demonstrate Iranian ISP
+reachability or an end-to-end connection.
 
 Historical checkpoints follow.
 

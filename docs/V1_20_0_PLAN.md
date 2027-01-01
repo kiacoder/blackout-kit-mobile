@@ -44,6 +44,40 @@ has been changed by this planning work.
    retries and rollback of failed candidates. A working session is not
    interrupted by speculative background optimization.
 
+### BANE Smart Handover and Iran-specific acceptance cases
+
+Use Android's public ConnectivityManager network callbacks and, with user
+opt-in, request an available cellular network when trusted Wi-Fi loses
+verified tunnel traffic. Bind only VPN upstream sockets to the selected
+Network, protect them from recursive routing, and update
+[underlying network metadata](https://developer.android.com/reference/android/net/VpnService#setUnderlyingNetworks(android.net.Network%5B%5D))
+to reflect the sockets actually in use; that API alone does not reroute them.
+Respect per-engine capabilities, metered-data limits, user preference,
+permission and OS/network availability. Never enable disabled radio settings,
+use unauthorized networks or route user traffic outside the VPN. Prefer
+healthy Wi-Fi, bounded verification and hysteresis before migration, then
+return when Wi-Fi is independently verified. Keep the kill switch active.
+If preserving a session is unsupported, report a reconnect rather than
+claiming seamless migration. Avoid simultaneous radio use by default.
+
+The real-world user reports below are acceptance scenarios, not confirmed
+causes or claims already solved by the software.
+
+| Scenario | Required observable result |
+| --- | --- |
+| Same configuration works on Irancell/MCI mobile, fails on TCI fiber | Distinct network-bound evidence for DNS, TCP/UDP, handshake and tunneled traffic; no stale cross-network success |
+| Wi-Fi is connected but tunnel unusable; cellular works | Opt-in migration of protected upstream sockets, bounded interruption, no DNS/IPv6/application traffic leak, metered cost recorded |
+| Both networks healthy, cellular absent/disabled, or rapid oscillation | Prefer configured network; fail closed when no permitted path; no reconnect storm or unnecessary radio/battery load |
+| Google login works intermittently; SMS or email OTP not delivered | Distinguish public HTTPS reachability from account challenge or delivery; don't request, read, store or bypass verification codes |
+| Gemini hangs or reports availability/login error on TCI with VPN while other services work | Test only authorized public service reachability, transport and leak/family behavior; distinguish service/account/region policy from network failure. Never claim a VPN can guarantee eligibility or access |
+| HTTPS works but Discord voice/Fortnite or other UDP traffic fails | Separate verified tunneled datagrams, loss/jitter and application reachability; don't classify based on website probe alone |
+
+Do not infer a specific ISP filtering mechanism, account restriction, or SMS
+failure from a single observation. Use the same authorized candidate over
+different networks under controlled conditions. Do not collect browser
+fingerprints, private account data, exact location or OTPs. No unauthenticated
+relay or direct fallback.
+
 ### Blackout Shift: experimental native client and cooperating relay
 
 - Standards-based authenticated TLS 1.3/HTTP2 TCP and QUIC/HTTP3 transports,

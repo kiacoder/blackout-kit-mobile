@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from tool.build_pinned_go_engines import (
     ENGINES, decode_module_downloads, dependency_diff, validate_lock,
@@ -103,3 +104,31 @@ class PinnedGoEngineTests(unittest.TestCase):
                 (workspace / "go.sum").write_text("changed")
                 with self.assertRaisesRegex(ValueError, "inputs changed"):
                     verify_patched_workspace(workspace, info, modules, digests)
+
+    def test_candidate_lock_checks_identity_and_committed_snapshot_bytes(self):
+        root = Path(__file__).resolve().parents[2]
+        engine = "tun2socks"
+        original = root / "tool/go_engine_candidates" / engine
+        with tempfile.TemporaryDirectory() as directory:
+            fixture = Path(directory)
+            source = fixture / "tool/go_engine_candidates" / engine
+            source.mkdir(parents=True)
+            for name in ("go.mod.snapshot", "go.sum.snapshot", "CANDIDATE_LOCK.json"):
+                (source / name).write_bytes((original / name).read_bytes())
+            work = fixture / "work"
+            work.mkdir()
+            with patch("tool.build_pinned_go_engines.ROOT", fixture):
+                # Historical audit evidence is not the candidate lock.
+                prepare_patched_workspace(engine, self.pin, work)
+                sum_file = source / "go.sum.snapshot"
+                original_sum = sum_file.read_bytes()
+                sum_file.write_bytes(original_sum + b"invalid\n")
+                with self.assertRaisesRegex(ValueError, "snapshot hash mismatch"):
+                    prepare_patched_workspace(engine, self.pin, work)
+                sum_file.write_bytes(original_sum)
+                lock_file = source / "CANDIDATE_LOCK.json"
+                lock = json.loads(lock_file.read_text(encoding="utf-8"))
+                lock["target_go"] = "go0.0.0"
+                lock_file.write_text(json.dumps(lock), encoding="utf-8")
+                with self.assertRaisesRegex(ValueError, "lock identity"):
+                    prepare_patched_workspace(engine, self.pin, work)

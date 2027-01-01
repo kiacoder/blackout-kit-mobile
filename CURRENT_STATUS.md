@@ -25,6 +25,65 @@ protocol. See [v1.20.0 plan](docs/V1_20_0_PLAN.md#bane-and-blackout-shift-2027-0
 Speed, low sustained latency, battery and thermal safety are explicit
 acceptance requirements. These two systems are planned, not implemented.
 
+## Dependency/security refresh after exact 61a176b CI
+
+The Kotlin quality repair passed hosted code quality (53172944188). Other
+workflows exposed new December 2026 advisories and the newer Gradle version,
+not a failure of the local 154 JVM tests. Native host (both push and PR),
+offline factory, and Rust Android passed; full test workflow failed at
+Android lint on its Gradle version rule, Rust policy failed on three serde_json
+advisories and yanked serde releases, and both Go candidate engines failed
+fresh OSV checks. Unsigned iOS workflow remained in progress at the check.
+
+- Rust lock updated only serde/serde_core/serde_derive 1.0.229 -> 1.0.230 and
+  serde_json 1.0.154 -> 1.0.158. New direct minimums exclude vulnerable
+  serde_json and the yanked serde version. [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649),
+  [0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) and
+  [0659](https://rustsec.org/advisories/RUSTSEC-2026-0659) are addressed by
+  the upstream patch versions. Cargo locked test 31/31 passed twice;
+  locked offline Clippy all-targets passed with warnings denied. Hosted
+  cargo-deny must still validate the exact new graph.
+- Gradle 8.14.9 binary-only SHA-256 obtained from official
+  [Gradle checksums](https://gradle.org/release-checksums/) and distribution
+  checksum endpoint; existing wrapper JAR is byte-identical to the official
+  8.14.9 wrapper hash. Verified downloaded wrapper version exit 0; no
+  Android Gradle Plugin or application dependencies changed.
+  After moving only the generated Flutter build cache aside and resolving
+  the existing locked Dart dependencies, the same checkout via its C: junction
+  passed 154/154 Android JVM tests again on Gradle 8.14.9. D: lint initially
+  failed on Windows cross-drive plugin paths; C: lint then failed to obtain
+  pinned com.android.tools.lint 31.13.2 jars from Google Maven, offline
+  and online. No lint suppression, dependency replacement or false lint pass;
+  exact hosted lint remains required.
+- The native Go candidate refresh uses Go 1.27.5 (verified published Linux
+  archive checksum) for the next independent hosted builds. In isolated
+  cached module workspaces, Go 1.27.0 resolved chi v5.5.0 and x/net v0.64.0
+  plus necessary transitive changes; both go mod verify commands passed.
+  Readonly Android package-graph checks gave matching arm64/arm linked
+  expected module inventories: tun2socks 23 and sing-box 81 including main.
+  New snapshots and explicit CANDIDATE_LOCK.json records bind exact inputs
+  and expected module sums without fabricating a prior binary or audit.
+  Historical AUDIT.json records remain unchanged; fresh build-info equality
+  and fresh full OSV screening (including stdlib) remain mandatory before
+  artifacts can be published by CI. Local Windows download of Go 1.27.5
+  was blocked (official archive redirect unavailable; authenticated Go
+  toolchain module 403), and OSV querybatch returned 403. No local patched
+  Go binary, audit success, production binary change or runtime result
+  is claimed. Official fixes: [GO-2026-6824](https://pkg.go.dev/vuln/GO-2026-6824),
+  [GO-2026-7051](https://pkg.go.dev/vuln/GO-2026-7051),
+  [GO-2026-7052](https://pkg.go.dev/vuln/GO-2026-7052),
+  [GO-2026-7037](https://pkg.go.dev/vuln/GO-2026-7037),
+  [GO-2026-7038](https://pkg.go.dev/vuln/GO-2026-7038),
+  [GO-2026-7039](https://pkg.go.dev/vuln/GO-2026-7039),
+  [GO-2026-7049](https://pkg.go.dev/vuln/GO-2026-7049).
+- 26 targeted Python tests, pinned Ruff and tracked binary/action inventory
+  passed. Candidate lock regression refuses identity or snapshot tampering;
+  no scanner suppression or dependency override was added.
+
+The BANE plan now also records Smart Handover, fiber/mobile, Google OTP and
+Gemini troubleshooting scenarios. These are prospective acceptance gates,
+not network measurements or claims of account/service eligibility.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

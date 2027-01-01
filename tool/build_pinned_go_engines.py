@@ -20,7 +20,7 @@ else:
 
 ROOT = Path(__file__).resolve().parents[1]
 GO_VERSION = "go1.27.0"
-PATCHED_GO_VERSION = "go1.27.4"
+PATCHED_GO_VERSION = "go1.27.5"
 NDK_VERSION = "28.2.13676358"
 ENGINES = {
     "tun2socks": {
@@ -182,12 +182,21 @@ def prepare_locked_workspace(engine, pin, go, env, workspace):
 def prepare_patched_workspace(engine, pin, workspace):
     """Use only the committed candidate inputs; never update the dependency graph."""
     folder = ROOT / "tool/go_engine_candidates" / engine
-    audit_path = folder / "AUDIT.json"
-    audit = json.loads(audit_path.read_text(encoding="utf-8"))
-    modules = audit["modules"].copy()
-    if audit["findings"] or modules.pop(pin["module"], None) != [pin["version"], pin["sum"]]:
-        raise ValueError("Candidate snapshot has findings or an unexpected main module")
-    if not modules or any(len(value) != 2 or not value[1].startswith("h1:")
+    # A reviewed dependency lock is not an audit. The historical AUDIT.json
+    # describes older binaries only; a fresh OSV report is mandatory AFTER
+    # the actual binaries match this lock, before any output is published.
+    lock = json.loads((folder / "CANDIDATE_LOCK.json").read_text(encoding="utf-8"))
+    if (lock.get("schema"), lock.get("engine"), lock.get("target_go")) != (
+            1, engine, PATCHED_GO_VERSION):
+        raise ValueError("Unexpected candidate lock identity")
+    if lock.get("architectures") != ["arm64", "arm"]:
+        raise ValueError("Incomplete candidate target inventory")
+    modules = lock["modules"].copy()
+    if modules.pop(pin["module"], None) != [pin["version"], pin["sum"]]:
+        raise ValueError("Candidate lock has an unexpected main module")
+    if not modules or any(not isinstance(value, list) or len(value) != 2
+                          or not all(isinstance(part, str) for part in value)
+                          or not value[0].startswith("v") or not value[1].startswith("h1:")
                           for value in modules.values()):
         raise ValueError("Malformed candidate dependency snapshot")
     digests = {}
@@ -197,6 +206,8 @@ def prepare_patched_workspace(engine, pin, workspace):
         content = source.read_text(encoding="utf-8").encode("utf-8")
         (workspace / name).write_bytes(content)
         digests[name] = hashlib.sha256(content).hexdigest()
+    if lock.get("snapshot_sha256") != digests:
+        raise ValueError("Candidate dependency snapshot hash mismatch")
     return modules, digests
 
 

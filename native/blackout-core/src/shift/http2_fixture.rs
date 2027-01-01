@@ -128,7 +128,7 @@ fn roots(cert: CertificateDer<'static>) -> RootCertStore {
 }
 
 #[derive(Clone, Copy)]
-enum ClientMode {
+pub(super) enum ClientMode {
     Allowed,
     MissingCertificate,
     DifferentClient,
@@ -138,14 +138,14 @@ enum ClientMode {
     Tls12Only,
 }
 
-struct Fixture {
-    server: Arc<ServerConfig>,
-    client: Arc<ClientConfig>,
-    allowed_leaf: CertificateDer<'static>,
-    server_name: ServerName<'static>,
+pub(super) struct Fixture {
+    pub(super) server: Arc<ServerConfig>,
+    pub(super) client: Arc<ClientConfig>,
+    pub(super) allowed_leaf: CertificateDer<'static>,
+    pub(super) server_name: ServerName<'static>,
 }
 
-fn fixture(mode: ClientMode) -> Fixture {
+pub(super) fn fixture(mode: ClientMode) -> Fixture {
     // Entirely ephemeral test-only keys and CA roots. No fixture identity is
     // installed in an OS trust store or reused in a deployed configuration.
     let (server_ca, server_issuer) = root();

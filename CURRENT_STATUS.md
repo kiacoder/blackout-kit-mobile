@@ -373,6 +373,46 @@ general protocol forwarding, HTTP/3, actual protected TUN/IPv6/DNS route,
 real device power and performance, and production relay acceptance remain
 open. No device, kernel route or live connection was modified.
 
+## Shift real HTTP/3 and QUIC DATAGRAM fixture
+
+Android binder d8e226b remains eight of nine hosted workflows passed.
+The second exact macOS attempt 53182723757 was again marked failed after
+15 minutes queued; job 164696453970 was cancelled before any build step,
+with the hosted runner not acquired / ARM64 capacity annotation. No code
+failure was observed for iOS, but it is not green; no gate was skipped,
+no paid runner used and no third retry started. Shift commits remain local
+pending the existing staged-push gate.
+
+The actual private HTTP/3 over QUIC lab now runs mutual TLS1.3 with
+temporary CA/leaf certificates, exact enrolled client identity, standard
+server CA/SAN verification, actual h3 ALPN, no 0-RTT or session resume.
+A real H3 control POST negotiates Shift. Both endpoints require actual
+decoded H3_DATAGRAM and extended CONNECT settings AND negotiated QUIC
+datagram availability before advertising unreliable HTTP/3 Datagrams.
+An authenticated same-connection CONNECT-UDP request binds only the
+host-owned ephemeral loopback UDP echo socket; RFC 9297 quarter-stream ID
+and RFC 9298 context zero are carried on actual QUIC DATAGRAM frames,
+not reliable H2/H3 stream capsules. Five datagrams, 0/1/64/512/1000 bytes,
+1577 bytes each direction, exact binary echo. Socket/stream/context/size
+bounds enforced. Unresponsive echo is observed once then fails without
+retry. Wrong client certificate, server root/name, ALPN, wrong authority,
+missing H3 or QUIC DATAGRAM support are rejected; zero unauthorized dials.
+Positive exchange requires H3_NO_ERROR and bounded endpoint idleness.
+No public relay, external traffic, OS VPN or device setting changes.
+
+Six H3 fixture tests passed ten consecutive runs (60/60); full locked
+offline Rust 73/73. Corrected one Clippy owned URI comparison finding then
+all-targets -D warnings, full 73/73 and rustfmt passed again. The exact
+test-only h3 0.0.9, h3-quinn 0.0.12 and h3-datagram 0.0.3 are official
+MIT crates, five added lock records, all previous versions unchanged,
+no new normal/build packages. Existing Quinn 0.11.12 unchanged. GitHub
+advisory query for all five exact versions no matches; local OSV 403,
+hosted policy still mandatory. [Shift v1 evidence](docs/BLACKOUT_SHIFT_V1.md).
+This is authenticated local H3 control and UDP datagram proof, not
+production proxy runtime, H3 IP/TCP data-plane qualification, real QUIC
+loss/migration tests, device security/thermal/performance or external
+reachability. All release gates remain intact.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

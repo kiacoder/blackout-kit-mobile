@@ -396,3 +396,6 @@ mod tests;
 
 #[cfg(test)]
 mod http2_fixture;
+
+#[cfg(test)]
+mod http3_fixture;

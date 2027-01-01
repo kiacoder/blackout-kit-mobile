@@ -51,6 +51,10 @@ h2 = "=0.4.21"
 http = "=1.6.0"
 tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
 rcgen = { version = "=0.14.12", default-features = false, features = ["ring"] }
+# Private H3/QUIC fixture only; use the existing locked Quinn/rustls.
+h3 = "=0.0.9"
+h3-quinn = { version = "=0.0.12", features = ["datagram"] }
+h3-datagram = "=0.0.3"
 
 [profile.release]
 opt-level = 3

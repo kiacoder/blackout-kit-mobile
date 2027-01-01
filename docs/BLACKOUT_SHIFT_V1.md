@@ -286,6 +286,58 @@ fragmentation/PMTU or service-availability guarantee. H3, dynamic assignment,
 actual TUN/protected sockets, general protocol forwarding, DNS/IPv6 leak
 tests, relay authorization and device power/performance gates remain open.
 
+## Real HTTP/3 and QUIC datagram fixture checkpoint (2027-01-01)
+
+A separate test-only client and cooperating relay now negotiate the Shift
+control request over actual HTTP/3 on QUIC, using the existing locked Quinn
+and rustls versions. The private connection is ephemeral loopback UDP;
+mutual certificate authentication, fresh test CA/leafs, server SAN and root
+validation, exact provisioned client leaf approval, actual ALPN h3,
+completed QUIC TLS 1.3 handshake, no early data/ticket resumption.
+HTTP/3 SETTINGS must actually have been decoded (the pinned H3 API's
+received settings, not its optimistic defaults). Before selecting the
+unreliable DATAGRAM capability, the fixture checks negotiated H3_DATAGRAM,
+extended CONNECT and the actual Quinn DATAGRAM payload availability.
+Missing either transport or HTTP setting fails rather than silently
+claiming an H3 datagram or falling back to H2.
+
+The authenticated fixed-size Shift control body crosses real H3 DATA
+frames and is validated on both peers. A second standard CONNECT-UDP
+stream uses the same authenticated QUIC connection, exact authorized
+HTTPS authority/path, Capsule-Protocol: ?1 and connect-udp protocol.
+The relay's only possible UDP destination is the independently created
+host-owned loopback echo socket. RFC 9297 quarter-stream-ID encoding
+and parsing use the h3-datagram crate; context ID 0 carries the RFC 9298
+UDP payload on real unreliable QUIC DATAGRAM frames. Wrong stream or
+unregistered context, malformed or oversized datagram, and unavailable
+path size are refused within the fixed fixture policy. This is not a
+reliable capsule or stream pretending to be a datagram. Exactly five
+UDP datagrams (0, 1, 64, 512, 1000 bytes) return with matching binary
+payloads, 1577 bytes each direction. Before each send the fixture checks
+the actual Quinn maximum datagram size, and the fixture sets finite
+datagram buffers/stream limits and a bounded deadline. A deliberately
+unresponsive local UDP echo causes one sent datagram and no retry or
+successful traffic classification. This does not simulate QUIC packet
+loss, fragmentation/PMTU behavior, reordering, migration or congestion
+performance.
+
+Negative fixtures refuse an unapproved/missing client certificate, wrong
+server CA or name, wrong ALPN, absent HTTP/QUIC DATAGRAM support, wrong
+CONNECT authority, and wrong stream/context/oversize datagrams. No
+application data reaches an unauthorized UDP endpoint. The successful
+exchange must settle with H3_NO_ERROR; both QUIC endpoints wait idle
+within the fixture deadline. No public listener, external traffic or OS VPN.
+
+The three exact new dev dependencies h3 0.0.9, h3-quinn 0.0.12 (datagram)
+and h3-datagram 0.0.3 are MIT-licensed official crates.io releases. Five
+new exact lock records total (including fastrand and futures-io), no
+previous package version changed and none of these five is in the
+normal/build dependency tree. The existing Quinn dependency remains
+0.11.12. GitHub's public advisory lookup returned no matches for the five
+new exact versions; local OSV query still returned HTTP 403, so hosted
+full dependency policy remains mandatory. No new runtime transport or
+outbound engine is advertised by the private test-only module.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

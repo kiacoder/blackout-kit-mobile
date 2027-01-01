@@ -237,6 +237,55 @@ CONNECT-IP, fragmentation/PMTU, client/server authorization and rate
 limits in a deployed relay, full protected socket/DNS/TUN/IPv6 behavior,
 and physical mobile measurements remain separate acceptance gates.
 
+## Bounded CONNECT-IP packet fixture checkpoint (2027-01-01)
+
+The private authenticated H2 fixture now negotiates CONNECT-IP, then opens
+the RFC 9484 extended CONNECT stream with exact cooperating HTTPS authority,
+protocol connect-ip, and an IP protocol 17 scope
+(/.well-known/masque/ip/*/17/). Complete IPv4 and IPv6 packets are carried
+as DATAGRAM Capsule context 0, over the same mutually authenticated TLS1.3
+and HTTP/2 channel. Static test addresses and permitted UDP ports are
+configured out of band, not assigned on an OS interface. RFC 9484
+ADDRESS_ASSIGN/ADDRESS_REQUEST and ROUTE_ADVERTISEMENT negotiation, arbitrary
+IP protocols and general relay routing are not implemented.
+
+The relay admits exact IP/UDP packet lengths and checksums via the
+already pinned smoltcp wire parser, verifies authorized static source and
+destination addresses/ports for both address families, refuses fragmentation,
+IPv4 options, IPv6 extension headers, jumbograms, truncated/trailing bytes,
+expired hop limit, wrong protocol and over-ceiling packets rather than
+falling through. A bounded one-packet queue hands each complete accepted IP
+packet to an independent in-memory virtual endpoint. It verifies the
+route and expected decremented hop count, creates a UDP echo response with
+correct reversed addresses/ports and checksums, and returns the complete
+packet. The relay separately validates and decrements the response hop
+count before returning it in a capsule; the client verifies exact payload,
+returned addressing and hop count. This exercises packet transport and a
+virtual IP route/echo contract; no TUN or raw socket, OS interface,
+kernel forwarding, actual destination connection, DNS lookup or external
+route. The existing native netstack is unchanged.
+
+Positive: eight complete raw IP packets (four of each family) totaling
+5514 bytes per direction with empty/small payloads, 1280-byte and
+1400-byte IP packets; 5514 truncated-prefix parser cases across those
+packets. Maximum 1400-byte negotiated lab packet, 32 packets and 16 KiB
+packet bytes per direction, bounded one-slot virtual peer; unknown
+capsules remain subject to the shared capsule resource ceiling.
+Negative route, source address (both families), destination, port,
+IPv4/IPv6 checksum, fragment/extension, wrong path/protocol/capability,
+hop limit, trailing bytes and over-budget cases refuse before virtual
+delivery. Count/byte budgets are independently exhausted and tested.
+Five focused IP fixture tests passed ten consecutive runs (50/50); full Rust 67/67, Clippy and formatting checks passed. The shared capsule reader's payload ceiling is parameterized and retains
+the UDP fixture's original 1200-byte bound. No new dependency or lock
+change.
+
+This is a static, UDP-only CONNECT-IP test fixture, not general full-tunnel
+IP routing. It is not a production configuration, does not test routing on
+an actual device, and cannot establish a throughput, mobility, DPI,
+fragmentation/PMTU or service-availability guarantee. H3, dynamic assignment,
+actual TUN/protected sockets, general protocol forwarding, DNS/IPv6 leak
+tests, relay authorization and device power/performance gates remain open.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

@@ -625,3 +625,5 @@ async fn unsupported_required_feature_refused_over_real_h2() {
 mod tcp_fixture;
 
 mod udp_fixture;
+
+mod ip_fixture;

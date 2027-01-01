@@ -339,6 +339,40 @@ No H3 unreliable datagrams, CONNECT-IP, PMTU/DF qualification, external
 traffic, app/device installation or digital censorship/service-eligibility
 claim. UDP fixture is test-only, with a strictly local echo responder.
 
+## Shift bounded dual-stack CONNECT-IP fixture
+
+At the 22:45 Tehran check, Android binder d8e226b remains eight of nine
+hosted workflows passed. The exact unsigned iOS attempt 2 is still queued,
+no code step has begun. No later commit was pushed past that acceptance
+boundary.
+
+The private TLS1.3/H2 CONNECT-IP fixture now carries complete IPv4 and
+IPv6 UDP/IP packets in RFC 9484 context-0 DATAGRAM Capsules on the same
+authenticated channel, with exact extended CONNECT origin/protocol/scope
+and out-of-band synthetic static addresses. The relay validates exact
+IP/UDP lengths, checksums, source/destination and ports, refuses fragments,
+IPv4 options, IPv6 extensions, invalid hop limit, malformed or unapproved
+packets, decrements hop count and recomputes IPv4 checksum. A separate
+one-slot in-memory virtual peer receives packets, validates routing,
+generates a reversed UDP reply and the relay checks/decrements its hop
+count before forwarding. This is synthetic packet transport, not OS IP
+forwarding. Eight raw packets totaling 5514 bytes each way, covers both
+families, empty/small payloads and 1280/1400-byte complete IP packets.
+5514 truncated-prefix parser cases; unauthorized route, protocol,
+capability, corrupt IPv4/IPv6 checksums, wrong addressing/ports, fragments,
+extension headers, trailing bytes, expired hops and oversized packet
+cases never reach the virtual peer. Independent 32-packet and 16 KiB
+packet-byte bounds, 1400-byte max packet; existing UDP bound remains
+1200 bytes after shared decoder refactor.
+
+Five focused IP tests passed 10 runs consecutively (50/50); full locked
+offline Rust 67/67, Clippy all-targets -D warnings and explicit rustfmt
+passed. No new dependency/lock change. The [Shift v1 contract](docs/BLACKOUT_SHIFT_V1.md)
+records scope. CONNECT-IP dynamic assignment and route advertisements,
+general protocol forwarding, HTTP/3, actual protected TUN/IPv6/DNS route,
+real device power and performance, and production relay acceptance remain
+open. No device, kernel route or live connection was modified.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

@@ -110,6 +110,7 @@ jobs:
             native/blackout-core/src/shift/http2_fixture.rs \
             native/blackout-core/src/shift/http2_fixture/tcp_fixture.rs \
             native/blackout-core/src/shift/http2_fixture/udp_fixture.rs \
+            native/blackout-core/src/shift/http2_fixture/ip_fixture.rs \
             native/blackout-core/src/netstack/device.rs \
             native/blackout-core/src/netstack/mod.rs \
             native/blackout-core/src/netstack/packet.rs \

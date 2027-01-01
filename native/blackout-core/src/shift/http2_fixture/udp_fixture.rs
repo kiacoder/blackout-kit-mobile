@@ -9,11 +9,12 @@ use std::{cell::Cell, net::SocketAddr, rc::Rc};
 use tokio::net::UdpSocket;
 
 const MAX_UDP: usize = 1200;
-const MAX_CAPSULE: usize = MAX_UDP + 8;
+const MAX_DATAGRAM: usize = 1400;
+const MAX_CAPSULE: usize = MAX_DATAGRAM + 8;
 const MAX_DATAGRAMS: usize = 32;
 const MAX_BYTES: usize = 16 * 1024;
 const MAX_CAPSULES: usize = 48;
-const CAPSULE_HEADER: &str = "capsule-protocol";
+pub(super) const CAPSULE_HEADER: &str = "capsule-protocol";
 const UDP_WAIT: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy)]
@@ -88,7 +89,11 @@ fn capsule(kind: u64, body: &[u8]) -> Result<Vec<u8>> {
 }
 
 fn udp_payload(value: &[u8]) -> Result<Vec<u8>> {
-    if value.len() > MAX_UDP {
+    datagram_payload(value, MAX_UDP)
+}
+
+pub(super) fn datagram_payload(value: &[u8], limit: usize) -> Result<Vec<u8>> {
+    if limit > MAX_DATAGRAM || value.len() > limit {
         return Err(FixtureError::Body);
     }
     let mut body = Vec::with_capacity(value.len() + 1);
@@ -97,7 +102,10 @@ fn udp_payload(value: &[u8]) -> Result<Vec<u8>> {
     capsule(0, &body) // DATAGRAM capsule type 0, RFC 9297
 }
 
-async fn send_capsule(stream: &mut h2::SendStream<Bytes>, encoded: Vec<u8>) -> Result<()> {
+pub(super) async fn send_capsule(
+    stream: &mut h2::SendStream<Bytes>,
+    encoded: Vec<u8>,
+) -> Result<()> {
     // Deliberately split the header across HTTP/2 DATA calls. Never assume
     // underlying frame boundaries coincide with the Capsule Protocol.
     let mut bytes = Bytes::from(encoded);
@@ -108,21 +116,30 @@ async fn send_capsule(stream: &mut h2::SendStream<Bytes>, encoded: Vec<u8>) -> R
     Ok(())
 }
 
-struct CapsuleReader {
+pub(super) struct CapsuleReader {
     stream: h2::RecvStream,
     remaining: Bytes,
     capsules: usize,
     ended: bool,
+    payload_limit: usize,
 }
 
 impl CapsuleReader {
     fn new(stream: h2::RecvStream) -> Self {
-        Self {
+        Self::with_limit(stream, MAX_UDP).expect("fixed UDP fixture ceiling")
+    }
+
+    pub(super) fn with_limit(stream: h2::RecvStream, payload_limit: usize) -> Result<Self> {
+        if payload_limit == 0 || payload_limit > MAX_DATAGRAM {
+            return Err(FixtureError::Body);
+        }
+        Ok(Self {
             stream,
             remaining: Bytes::new(),
             capsules: 0,
             ended: false,
-        }
+            payload_limit,
+        })
     }
 
     async fn read_exact_or_end(&mut self, buf: &mut [u8]) -> Result<bool> {
@@ -171,7 +188,7 @@ impl CapsuleReader {
         Ok(Some(decode_varint(&bytes[..width])?.0))
     }
 
-    async fn next_udp(&mut self) -> Result<Option<Vec<u8>>> {
+    pub(super) async fn next_datagram(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             let Some(kind) = self.varint().await? else {
                 return Ok(None);
@@ -179,7 +196,7 @@ impl CapsuleReader {
             let length = self.varint().await?.ok_or(FixtureError::Body)?;
             let len = usize::try_from(length).map_err(|_| FixtureError::Body)?;
             self.capsules += 1;
-            if len > MAX_CAPSULE || self.capsules > MAX_CAPSULES {
+            if len > self.payload_limit + 8 || self.capsules > MAX_CAPSULES {
                 return Err(FixtureError::Body);
             }
             let mut storage = [0; MAX_CAPSULE];
@@ -197,7 +214,7 @@ impl CapsuleReader {
                 continue;
             }
             let payload = &body[width..];
-            if payload.len() > MAX_UDP {
+            if payload.len() > self.payload_limit {
                 return Err(FixtureError::Body);
             }
             return Ok(Some(payload.to_vec()));
@@ -205,7 +222,7 @@ impl CapsuleReader {
     }
 }
 
-fn has_capsules(headers: &http::HeaderMap) -> bool {
+pub(super) fn has_capsules(headers: &http::HeaderMap) -> bool {
     let mut values = headers.get_all(CAPSULE_HEADER).iter();
     values.next().is_some_and(|v| v.as_bytes() == b"?1") && values.next().is_none()
 }
@@ -273,7 +290,7 @@ async fn relay_datagrams(
     let mut echo = [0; MAX_UDP + 1];
     // Sequential echo fixture only: no implied unordered QUIC behavior,
     // retransmissions or general UDP proxy lifetime policy.
-    while let Some(packet) = reader.next_udp().await? {
+    while let Some(packet) = reader.next_datagram().await? {
         received.admit(packet.len())?;
         if socket.send(&packet).await? != packet.len() {
             return Err(FixtureError::Body);
@@ -467,7 +484,7 @@ async fn client_udp(
             send_capsule(&mut stream, data).await?;
             stream.send_data(Bytes::new(), true)?;
             // Overflow/truncation must not be forwarded or succeed.
-            reader.next_udp().await?;
+            reader.next_datagram().await?;
             return Err(FixtureError::Body);
         }
         if matches!(mode, UdpMode::HugeLength | UdpMode::UnknownFlood) {
@@ -481,7 +498,7 @@ async fn client_udp(
                 }
             }
             stream.send_data(Bytes::new(), true)?;
-            reader.next_udp().await?;
+            reader.next_datagram().await?;
             return Err(FixtureError::Body);
         }
         let mut sent = DatagramBudget::default();
@@ -490,7 +507,7 @@ async fn client_udp(
             // Deliberately allow a fixture-only over-budget input to test
             // relay rejection; no uncontrolled network destination.
             send_capsule(&mut stream, udp_payload(&packet)?).await?;
-            let echoed = reader.next_udp().await?.ok_or(FixtureError::Closed)?;
+            let echoed = reader.next_datagram().await?.ok_or(FixtureError::Closed)?;
             if packet != echoed {
                 return Err(FixtureError::Body);
             }
@@ -498,7 +515,7 @@ async fn client_udp(
             received.admit(echoed.len())?;
         }
         stream.send_data(Bytes::new(), true)?;
-        if reader.next_udp().await?.is_some() {
+        if reader.next_datagram().await?.is_some() {
             return Err(FixtureError::Body);
         }
         confirmed.send(()).map_err(|_| FixtureError::Closed)?;

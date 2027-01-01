@@ -7,6 +7,7 @@
 //! transport negotiation before issuing a channel lease.
 
 pub mod capsule;
+pub mod resources;
 
 use ring::rand::{SecureRandom, SystemRandom};
 use std::num::NonZeroU64;

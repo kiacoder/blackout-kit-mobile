@@ -4,6 +4,7 @@
 //! No general proxy, public relay, OS VPN route, or external network traffic.
 
 use super::http2_fixture::{fixture, ClientMode};
+use super::resources::{Direction, FlowKind, Policy, ResourceError, SessionGate, Usage};
 use super::*;
 use bytes::{Buf, Bytes};
 use h3::ConnectionState;
@@ -12,7 +13,13 @@ use http::{header, Method, Request, Response, StatusCode};
 use quinn::crypto::rustls::{HandshakeData, QuicClientConfig, QuicServerConfig};
 use rustls::pki_types::CertificateDer;
 use std::{
-    borrow::Cow, cell::Cell, future::poll_fn, net::SocketAddr, rc::Rc, sync::Arc, time::Duration,
+    borrow::Cow,
+    cell::Cell,
+    future::poll_fn,
+    net::SocketAddr,
+    rc::Rc,
+    sync::Arc,
+    time::{Duration, Instant},
 };
 use tokio::{net::UdpSocket, sync::oneshot, time::timeout};
 
@@ -42,6 +49,8 @@ enum H3FixtureError {
     Send(#[from] quinn::SendDatagramError),
     #[error("Shift control validation")]
     Control(#[from] ShiftError),
+    #[error("Shift stream resource admission")]
+    Resource(#[from] ResourceError),
     #[error("TLS 1.3 or H3 ALPN/peer identity not established")]
     Authentication,
     #[error("unauthorized client leaf")]
@@ -64,10 +73,30 @@ enum H3Mode {
     NoQuicDatagrams,
     WrongAuthority,
     DropEcho,
+    ClientBudget,
+    RelayBudget,
 }
 
 fn wants_datagram(mode: H3Mode) -> bool {
     !matches!(mode, H3Mode::ControlOnly)
+}
+
+fn fixture_policy(short: bool) -> Policy {
+    let usage = Usage {
+        records: if short { 4 } else { 5 },
+        bytes: PACKET_SIZES.iter().sum::<usize>() as u64,
+    };
+    Policy {
+        active_streams: 1,
+        lifetime_streams: 1,
+        per_stream: usage,
+        per_session: usage,
+        lifetime_ms: LIMIT.as_millis() as u64,
+    }
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 fn check_quic(conn: &quinn::Connection) -> Result<Vec<CertificateDer<'static>>> {
@@ -309,6 +338,15 @@ async fn relay_exchange(
         {
             return Err(H3FixtureError::Body);
         }
+        let start = Instant::now();
+        let mut gate = SessionGate::new(
+            session,
+            fixture_policy(matches!(mode, H3Mode::RelayBudget)),
+            0,
+        )?;
+        let id = stream.id();
+        let stream_id = id.into_inner();
+        let flow = gate.open(channel, stream_id, FlowKind::UdpDatagram, elapsed_ms(start))?;
         dials.set(dials.get() + 1);
         let socket = UdpSocket::bind(("127.0.0.1", 0)).await?;
         socket.connect(target).await?;
@@ -320,10 +358,17 @@ async fn relay_exchange(
                     .body(())?,
             )
             .await?;
-        let id = stream.id();
         // Fixed-size/count sequential local lab only, never a general relay.
         for _ in PACKET_SIZES {
             let data = receive_datagram(quic, id).await?;
+            gate.charge(
+                channel,
+                flow,
+                stream_id,
+                Direction::Receive,
+                data.len(),
+                elapsed_ms(start),
+            )?;
             if socket.send(&data).await? != data.len() {
                 return Err(H3FixtureError::Body);
             }
@@ -334,6 +379,14 @@ async fn relay_exchange(
             if len > MAX_DATAGRAM {
                 return Err(H3FixtureError::Body);
             }
+            gate.charge(
+                channel,
+                flow,
+                stream_id,
+                Direction::Send,
+                len,
+                elapsed_ms(start),
+            )?;
             send_datagram(quic, id, &buffer[..len])?;
             packets += 1;
             bytes += len;
@@ -342,6 +395,17 @@ async fn relay_exchange(
             return Err(H3FixtureError::Body);
         }
         stream.finish().await?;
+        gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+        assert_eq!(
+            gate.usage(Direction::Send),
+            Usage {
+                records: packets as u64,
+                bytes: bytes as u64
+            }
+        );
+        assert_eq!(gate.usage(Direction::Receive), gate.usage(Direction::Send));
+        assert_eq!(gate.active_streams(), 0);
+        gate.shutdown(channel)?;
     }
     // End after the peer has independently validated the full response and
     // any datagrams. The test-only rendezvous is not an H3 wire message.
@@ -440,11 +504,35 @@ async fn client_exchange(
             {
                 return Err(H3FixtureError::Body);
             }
+            let start = Instant::now();
+            let mut gate = SessionGate::new(
+                session,
+                fixture_policy(matches!(mode, H3Mode::ClientBudget)),
+                0,
+            )?;
             let id = stream.id();
+            let stream_id = id.into_inner();
+            let flow = gate.open(channel, stream_id, FlowKind::UdpDatagram, elapsed_ms(start))?;
             for (index, size) in PACKET_SIZES.into_iter().enumerate() {
                 let expected = udp_payload(index, size);
+                gate.charge(
+                    channel,
+                    flow,
+                    stream_id,
+                    Direction::Send,
+                    expected.len(),
+                    elapsed_ms(start),
+                )?;
                 send_datagram(quic, id, &expected)?;
                 let echo = receive_datagram(quic, id).await?;
+                gate.charge(
+                    channel,
+                    flow,
+                    stream_id,
+                    Direction::Receive,
+                    echo.len(),
+                    elapsed_ms(start),
+                )?;
                 if echo.as_ref() != expected {
                     return Err(H3FixtureError::Body);
                 }
@@ -455,6 +543,17 @@ async fn client_exchange(
             if stream.recv_data().await?.is_some() || stream.recv_trailers().await?.is_some() {
                 return Err(H3FixtureError::Body);
             }
+            gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+            assert_eq!(
+                gate.usage(Direction::Send),
+                Usage {
+                    records: packets as u64,
+                    bytes: bytes as u64
+                }
+            );
+            assert_eq!(gate.usage(Direction::Receive), gate.usage(Direction::Send));
+            assert_eq!(gate.active_streams(), 0);
+            gate.shutdown(channel)?;
         }
         confirmed.send(()).map_err(|_| H3FixtureError::Closed)?;
         Ok(Receipt {
@@ -650,6 +749,26 @@ async fn missing_datagram_echo_fails_without_unbounded_retry() {
     assert!(outcome.relay.is_err());
     assert_eq!(outcome.dials, 1);
     assert_eq!(outcome.echo, 1);
+}
+
+#[tokio::test]
+async fn resource_budget_blocks_fifth_datagram_before_target_delivery() {
+    let client = exercise(H3Mode::ClientBudget, ClientMode::Allowed).await;
+    assert!(matches!(
+        client.client,
+        Err(H3FixtureError::Resource(ResourceError::Budget))
+    ));
+    assert!(client.relay.is_err());
+    assert_eq!(client.dials, 1);
+    assert_eq!(client.echo, 4);
+    let relay = exercise(H3Mode::RelayBudget, ClientMode::Allowed).await;
+    assert!(matches!(
+        relay.relay,
+        Err(H3FixtureError::Resource(ResourceError::Budget))
+    ));
+    assert!(relay.client.is_err());
+    assert_eq!(relay.dials, 1);
+    assert_eq!(relay.echo, 4);
 }
 
 #[test]

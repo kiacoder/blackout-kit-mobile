@@ -369,6 +369,55 @@ real H2 UDP/IP and H3 tests. Clippy all targets -D warnings and formatting
 pass, no dependency or lock change. The production host must still supply
 authentication, protected sockets, actual transport and device integration.
 
+## Bounded authenticated stream ownership (2027-01-01)
+
+The normal-source resources.rs policy now accepts an already negotiated
+session and a host-observed request stream ID. The host creates exactly one
+owner after authentication and control negotiation, excluding the control
+stream and authorizing the data request/destination independently. It
+cannot be constructed from untrusted wire values alone. Each owner has a
+fresh random process-local identity; a stream lease binds this owner and
+actual stream ID, not a peer-supplied session label alone. H2 positive
+odd client request IDs and H3 client bidirectional request IDs are checked;
+H3 out-of-order request IDs work. Closed IDs remain tombstoned for the
+entire bounded session; a fixed 32-slot array caps lifetime admission and
+the configured active limit caps concurrently open streams. Lease lookup
+is O(1); opening scans at most 32 entries. This finite private policy is
+not a production concurrency recommendation.
+
+The gate checks negotiated TCP/UDP/IP and DATAGRAM capability; when
+DATAGRAM is selected, UDP/IP capsules are refused rather than silently
+changing transport. Each payload operation reserves one record and bytes
+before sending or delivering. Empty UDP still consumes a record; empty
+TCP/IP is refused. Independent directional per-stream and per-session caps,
+checked addition, atomic admission, no refunds and a monotonic lifetime
+deadline. Expiry, clock regression and explicit shutdown invalidate all
+leases; wrong owner, wrong stream ID, stale lease, unsupported mode and over
+budget operations are denied. Transport authentication, exact destination
+authorization, actual I/O cancellation and path-MTU remain the host's
+responsibility. The ledger performs no per-record heap allocation, but
+this is not a measured mobile power or throughput improvement.
+
+Both sides of the real authenticated H3/QUIC UDP fixture now create and
+charge a session gate against actual request stream IDs. Relay opens only
+after existing exact-authority/path checks and before target dial. The
+client reserves before sending each datagram; relay reserves incoming
+before UDP delivery and outgoing before reply. Five exact datagrams/1577
+bytes each direction match the ledger and the prior echo receipt; active
+stream count returns to zero and shutdown seals the owner. Two additional
+negative paths set the client or relay budget to four records; both return
+an explicit budget refusal on packet five, only four datagrams reach the
+host-owned loopback UDP echo, and endpoints settle without retry. No
+external forwarding or production runtime is enabled.
+
+Five resource unit tests cover feature and request IDs, foreign owner,
+wrong channel, stale lease, tombstones/active/lifetime caps, independent
+directional budget, atomic rejected charges, empty UDP, negotiated payload,
+expiry/regression and shutdown. Full locked offline Rust 84/84; seven H3
+fixture tests passed five consecutive runs (35/35), resource tests 5/5,
+Clippy all-targets -D warnings and formatting checks pass. No dependency
+or lockfile changes.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

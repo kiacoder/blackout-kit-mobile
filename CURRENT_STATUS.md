@@ -441,6 +441,35 @@ Clippy all-targets -D warnings and formatting pass. No dependency changes.
 See [Shift v1](docs/BLACKOUT_SHIFT_V1.md). No runtime engine or device routing
 is enabled; speed, mobile battery and field reachability remain unmeasured.
 
+## Shift authenticated stream resource admission
+
+The exact published draft e0c432b now has seven of eight visible hosted
+workflows successful (supply chain, code quality, factory, native host PR,
+Rust Android, Tests and patched Go). iOS 53188035279 passed Dart analyze
+and tests and started the Libbox.xcframework step; full build still pending.
+
+The normal-source Rust resources.rs gate binds uniquely generated
+process-local stream leases to a negotiated authenticated channel and
+host-observed HTTP request stream ID. Fixed 32 lifetime slots, configurable
+active/total caps, tombstones until session end, per-stream and per-session
+record/byte quotas in each direction and a monotonic deadline. O(1) checked
+lease lookup and bounded stream-open scan; no per-record heap allocation.
+Negotiated feature/record ceiling enforced; no silent DATAGRAM-to-capsule
+fallback. Foreign or stale stream handles fail, empty UDP consumes one
+record, overflow/expiry/clock regression or shutdown fail closed.
+
+Both peers now exercise this gate over real H3/QUIC CONNECT-UDP: actual
+request stream ID, relay admission before dialing the authorized loopback
+target, charge before send or delivery, exact receipts and closed stream
+on success. Independent client and relay budget reductions to four
+records each block packet five before it reaches the UDP target. Full
+locked offline Rust 84/84; seven H3 tests repeated five times (35/35);
+five resource unit tests and Clippy all-targets -D warnings passed.
+No new dependency, production engine, mobile socket route or external relay.
+The host still owns TLS, actual control/data request identity, destination
+authorization, deadline and physical socket cancellation. Device and
+performance acceptance remains pending.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

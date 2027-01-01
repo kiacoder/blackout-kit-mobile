@@ -82,7 +82,7 @@ impl ConnectGrant {
 
 /// Respect the H2 flow-control grant before queueing DATA. No unbounded
 /// send_data calls and no allocation proportional to advertised window size.
-async fn send_chunk(stream: &mut h2::SendStream<Bytes>, mut data: Bytes) -> Result<()> {
+pub(super) async fn send_chunk(stream: &mut h2::SendStream<Bytes>, mut data: Bytes) -> Result<()> {
     while !data.is_empty() {
         let requested = data.len().min(CHUNK);
         stream.reserve_capacity(requested);

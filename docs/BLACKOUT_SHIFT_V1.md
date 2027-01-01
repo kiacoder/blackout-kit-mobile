@@ -188,6 +188,55 @@ that any Iranian ISP or outside service is reachable. CONNECT-UDP/IP, H3,
 VPN/TUN/socket binding and DNS, relay authorization/lifetime, device
 power/thermal and resilience tests are still separate gates.
 
+## Bounded CONNECT-UDP capsule data path checkpoint (2027-01-01)
+
+The test-only relay/client now also exercise authenticated HTTP/2
+extended CONNECT (RFC 8441) with
+[CONNECT-UDP (RFC 9298)](https://www.rfc-editor.org/rfc/rfc9298.html)
+and [DATAGRAM Capsules (RFC 9297)](https://www.rfc-editor.org/rfc/rfc9297.html).
+Both peers require the actual acknowledged ENABLE_CONNECT_PROTOCOL setting
+and Capsule-Protocol: ?1, the exact cooperating HTTPS origin, protocol token,
+and URI-template path for the single host-owned numeric IPv4 loopback UDP
+echo socket. The original Shift control handshake negotiates CONNECT-UDP
+for that same authenticated connection. No arbitrary destination, DNS,
+session-as-bearer-token, new listener outside loopback or general proxy.
+No unreliable QUIC/H3 Datagram negotiation is asserted on H2.
+
+The bounded parser uses standard QUIC variable-length integers, accepts all
+four legal widths and emits shortest-form integers. DATAGRAM capsule type
+0 encloses CONNECT-UDP context ID 0 followed by the datagram payload; unknown
+capsule types and unknown contexts are ignored within the fixture's bounded
+resource policy. It reads incrementally across HTTP/2 DATA chunks, returns
+flow-control credit as bounded bytes are consumed, refuses partial headers/
+bodies, oversized declared lengths before allocation, or a capsule-count
+flood. Per-direction limits: 1200-byte UDP payload, 32 datagrams, 16 KiB
+payload bytes; maximum capsule body 1208 bytes, 48 capsules per stream.
+Sequential echo mode uses a one-second per-datagram timeout with no retry;
+this is a lab deadline, not a production UDP idle timeout. The connected
+loopback socket sends one payload per UDP datagram. No fragmentation test
+or real path-MTU/DF, UDP loss/ordering performance claim; reliable H2
+capsules are distinct from H3 unreliable datagrams.
+
+Positive real UDP echo: eight exact datagrams (0, 1, 63, 64, 255, 512, 1199,
+1200 bytes), totaling 3294 bytes in each direction, including empty datagram;
+two intentionally unknown capsule/context frames produce no datagrams.
+Wrong target/protocol/header, missing extended CONNECT setting and missing
+feature cause zero UDP socket opens. Oversized or truncated capsule,
+1 GiB declared body, unknown-capsule flood, and independent count/byte caps
+fail closed without overflowing the bounds. An intentionally unresponsive
+echo endpoint is observed once, then times out without retry. A locally
+refused extended CONNECT initially stalled waiting for a peer; the fix
+immediately drops its own driver on refusal rather than waiting for a
+stream which will never be opened.
+
+Seven focused tests passed ten consecutive runs (70/70); full Rust 62/62, Clippy and formatting checks passed. No additional dependencies.
+
+This is real standard UDP proxying in a controlled test fixture, not
+Android VPN route or production relay acceptance. H3 datagrams,
+CONNECT-IP, fragmentation/PMTU, client/server authorization and rate
+limits in a deployed relay, full protected socket/DNS/TUN/IPv6 behavior,
+and physical mobile measurements remain separate acceptance gates.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

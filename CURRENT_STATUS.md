@@ -309,6 +309,36 @@ This qualifies the real authenticated local TCP path only. No CONNECT-UDP,
 CONNECT-IP, QUIC/H3, Android application/TUN integration, actual protected
 route, real service access or device power/throughput qualification.
 
+## Shift bounded CONNECT-UDP capsule path
+
+At the 22:39 Tehran check, Android binder d8e226b remains 8/9 hosted
+workflows passed; the exact iOS runner retry 53182723757 attempt 2 is queued
+(no code failure, no reroute or bypass). Verified Shift commits remain local.
+
+The authenticated TLS 1.3/H2 fixture now sends actual UDP datagrams through
+standard extended CONNECT-UDP and DATAGRAM Capsules, with actual acknowledged
+extended CONNECT setting, Capsule-Protocol header, exact host-owned numeric
+loopback target and same-channel Shift CONNECT-UDP negotiation. Standard
+variable-length integers, incremental bounded capsule decoding, unknown
+capsule/context handling and no peer-selected destination. The real echo
+verified eight datagrams, including empty payload, totaling 3294 exact
+bytes per direction. Separate 1200-byte datagram, 32-datagram, 16 KiB
+per-direction payload and 48-capsule limits; one-second lab timeout no
+retry. Wrong path/protocol/header, missing setting/capability make zero
+socket opens; oversized/truncated bodies, 1 GiB declared body, unknown
+capsule flood and independent count/byte overflow cannot forward outside
+budget. No response is falsely reported successful from the drop fixture.
+An initial local refusal stall was corrected by dropping the refused
+HTTP/2 driver rather than waiting for an unissued stream.
+
+Seven focused UDP tests passed ten consecutive runs (70/70); full locked
+offline Rust 62/62, Clippy all-targets -D warnings and explicit rustfmt
+passed. No additional dependency or lock changes; source formatting CI
+includes the UDP fixture. See [Shift protocol and evidence](docs/BLACKOUT_SHIFT_V1.md).
+No H3 unreliable datagrams, CONNECT-IP, PMTU/DF qualification, external
+traffic, app/device installation or digital censorship/service-eligibility
+claim. UDP fixture is test-only, with a strictly local echo responder.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

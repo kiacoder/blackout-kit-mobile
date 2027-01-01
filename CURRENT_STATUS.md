@@ -116,6 +116,36 @@ policy and device acceptance are still gates. Fifteen focused test cases
 passed on Windows, and full Flutter regression passed 761/761 with analyzer clean; these are synthetic and do not demonstrate Iranian ISP
 reachability or an end-to-end connection.
 
+## Smart Handover policy checkpoint
+
+On exact [b670b33](https://github.com/kiacoder/blackout-kit-mobile/commit/b670b33defd39c138a71ff09db0987801b9999f5), all eight triggered hosted workflows passed: Tests, Go candidates, native host, Rust Android, quality, supply chain, offline factory and unsigned iOS ([build](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/53177313128)). The full OSV scheduled job was skipped on the PR. No signed-device qualification.
+
+The Smart Handover decision policy (lib/services/bane_handover_policy.dart)
+is a pure, default-off model. It requires explicit trusted target selection,
+cellular and metered consent independently, sufficient remaining metered
+budget, normal thermal state and a proven protected binding/reconnect or
+migration capability. It requires recent, independently attested tunneled
+traffic observations on the correct upstream and generation (HTTPS/UDP
+separate). Two matching observations at least two seconds apart are
+required; to return to Wi-Fi from healthy cellular the sampled healthy
+streak must span at least 15 seconds. Unknown/unbound/foreign/stale
+evidence cannot prove a usable alternate. Physical loss is separate from
+unknown availability. No decision requests direct traffic. Unknown or
+failed candidates get a bounded verification proposal, never a switch.
+Policy ceilings: four samples/path, 25-second freshness, 64 KiB verification
+limit, five-second verification interval, four verification attempts and
+two switch attempts per coordinator-managed recovery episode, 30-second
+switch cooldown. Busy/thermal/budget/protection uncertainty blocks optional
+work. For failed recovery the policy proposes retaining the protected route or a protected
+hold, not direct fallback. Eighteen focused synthetic tests passed; full Flutter 779/779 and analyzer clean.
+
+These are decision constraints and conservative initial lab defaults,
+not measured device performance, actual byte enforcement or implemented
+handover. The coordinator must own monotonic generations, attempt accounting,
+actual metered data, thermal signals, per-engine binding/protection checks,
+one-shot execution, fresh post-switch validation, cancellation and rollback.
+No production call sites, background radio work, settings or device changes.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

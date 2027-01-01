@@ -73,6 +73,18 @@ return when Wi-Fi is independently verified. Keep the kill switch active.
 If preserving a session is unsupported, report a reconnect rather than
 claiming seamless migration. Avoid simultaneous radio use by default.
 
+**Decision-policy checkpoint (2027-01-01):** the default-off pure Dart
+policy in lib/services/bane_handover_policy.dart evaluates explicit
+trusted path choices, consent, metering, verified protected binding,
+traffic-specific observations, hysteresis, thermal/data allowance and
+coordinator-maintained retry budgets. It proposes verification, reconnect
+or a capability-dependent migration; it cannot execute any of them.
+Unknown availability is not physical loss, and a failed/unsupported
+attempt must never authorize direct fallback. Eighteen focused synthetic
+tests pass. The platform coordinator must supply attested samples, enforce
+actual byte/attempt limits and revalidate before executing; fail-closed
+rollback and device integration remain unimplemented.
+
 The real-world user reports below are acceptance scenarios, not confirmed
 causes or claims already solved by the software.
 

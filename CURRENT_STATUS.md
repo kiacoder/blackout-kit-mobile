@@ -146,6 +146,34 @@ actual metered data, thermal signals, per-engine binding/protection checks,
 one-shot execution, fresh post-switch validation, cancellation and rollback.
 No production call sites, background radio work, settings or device changes.
 
+## Handover execution ownership checkpoint
+
+Exact [e861fed](https://github.com/kiacoder/blackout-kit-mobile/commit/e861fedad99c4b4efa2e4816146cebd2b20080eb) passed all eight triggered hosted workflows including unsigned iOS and native candidate builds. This is not physical-device acceptance.
+
+The process-local BANE handover execution owner
+(lib/services/bane_handover_execution.dart) re-evaluates current policy
+before issuing an exclusive one-shot grant. It pessimistically reserves
+the full bounded 64 KiB allowance per metered attempt and carries attempt
+counts, deadlines and cooldowns through failure. Only correctly attested,
+fresh, quiesced, protected traffic on the exact intended upstream can commit
+a different route epoch; an alternative-only verification cannot change
+the application route. No foreign, duplicate, stale or oversized result can
+commit. Revocation, loss of capability/protection, cancellation or timeout
+holds further grants until an independently verified original-path
+restoration and new route epoch are acknowledged. Unexpected epochs and
+previous-generation health observations cannot authorize a new switch: sample generation is the current route epoch, distinct from the VPN owner session.
+Unused reservation is refunded only after a valid bounded completion;
+failure/uncertainty retains the full charge. A separately authorized and
+budgeted restoration is required; this owner cannot perform rollback itself.
+Seventeen focused synthetic tests passed; full Flutter 796/796 and analyzer clean.
+
+This is a pure execution ownership contract, not a device VPN executor.
+A host must enforce the byte cap on actual protected network traffic, check
+permissions and binding immediately before I/O, cancel/drain workers,
+keep the real TUN and kill switch in force, and independently attest actual
+route/traffic/protection and cleanup. No production caller, socket binding,
+network change, or automatic recovery has been enabled.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

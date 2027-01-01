@@ -85,6 +85,26 @@ tests pass. The platform coordinator must supply attested samples, enforce
 actual byte/attempt limits and revalidate before executing; fail-closed
 rollback and device integration remain unimplemented.
 
+**Execution ownership checkpoint (2027-01-01):** the process-local
+BaneHandoverExecution contract serializes a fresh, bounded grant with
+current route epoch, attempts and pessimistic metered reservation.
+Commit requires fresh protected actual-path evidence and a new epoch;
+verification alone cannot alter the application route. Cancellation,
+timeout, invalid results or permission withdrawal require protected
+cleanup/restoration acknowledgement before a new grant. Seventeen
+synthetic tests pass. The platform host still must enforce the actual
+traffic limit, socket binding, cancellation and TUN continuity and
+independently attest its result; the model performs no network I/O.
+
+For the native boundary, Android's
+[Network.bindSocket(FileDescriptor)](https://developer.android.com/reference/android/net/Network#bindSocket(java.io.FileDescriptor))
+requires an unconnected socket and binds that socket, not the whole process.
+Use a borrowed descriptor via
+[ParcelFileDescriptor.fromFd](https://developer.android.com/reference/android/os/ParcelFileDescriptor#fromFd(int))
+(a duplicate owned by the wrapper), never adopt or close the engine's
+original fd. Actual socket protection, pre-connect binding, DNS path,
+generation and cleanup must be proven before enabling an engine capability.
+
 The real-world user reports below are acceptance scenarios, not confirmed
 causes or claims already solved by the software.
 

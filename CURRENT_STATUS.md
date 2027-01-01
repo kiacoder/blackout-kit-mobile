@@ -578,6 +578,38 @@ VpnService.protect plus Network.bindSocket is not implemented in this
 Rust adapter yet. No mobile route changed, no live tunnel or release
 promotion. Next connection owner is authenticated TLS/H2 transport.
 
+## Shift opt-in authenticated host control
+
+Exact draft 5a54d5e completed all eight applicable hosted checks, including
+iOS 53192173706 and Go 53192173513. The new development work stays private
+and default-off; no app/JNI/OutboundConfig capability change.
+
+Rust feature shift-private-h2 now supplies a normal-source authenticated
+control exchange inside the revocable host socket owner. It checks the
+enrolled literal socket endpoint against the route permit, builds TLS1.3
+from the host-provisioned CA, DNS SAN, exact relay leaf and client leaf/key,
+delegates CA/name and signature checks to standard WebPKI while enforcing
+the enrolled leaf during server certificate verification. Client certificate
+selection is observed; a server not requesting it is refused before H2.
+No system trust fallback, 0-RTT or resumption. Only the TCP control feature
+is requested. Actual H2 request ID, exact header and 54-byte response,
+same-channel nonce and selected limits verified. All I/O and driver remain
+inside the route scope, no detached task. Proof is closed, not a reusable
+connection or data-plane claim. Route revocation during blocked control
+cancels the connection.
+
+Five real loopback tests, including CA/name/pin/client identity/ALPN refusal,
+missing client-cert request, malformed nonce/oversize response, endpoint
+mismatch and live revocation. Fifteen final repeats (75/75). Default Rust
+96/96; opt-in Rust 101/101; both Clippy all-targets -D warnings and rustfmt
+pass. Optional exact existing versions h2 0.4.21, http 1.6.0 and
+tokio-rustls 0.26.6 use existing lock; default normal/build package graph
+unchanged, feature adds ten previously locked unique packages. GitHub
+public advisory lookup returned zero matches for their exact versions;
+hosted supply-chain checks remain required. No external relay or Android
+binding change. Next: same scoped host connection TCP data operation and
+real Android platform binder.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

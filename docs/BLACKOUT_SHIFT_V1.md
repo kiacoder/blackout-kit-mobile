@@ -560,6 +560,56 @@ runs (60/60); full locked offline Rust 96/96 and Clippy all-targets
 or JNI promotion. Next: bind actual verified TLS/H2 control/data owner to
 this scope; Android socket binder and device evidence remain separate.
 
+## Default-off authenticated H2 host control adapter
+
+The explicit Cargo feature shift-private-h2 compiles a normal-source
+h2_host.rs adapter; absent from default Android/app configuration. It
+first verifies that the host enrollment's literal relay endpoint equals
+the revocable route permit, validates the requested payload limit and
+credential bounds, and builds TLS before attempting the pre-connect
+protected host socket operation. TLS1.3 only, pinned H2 ALPN, host-provisioned
+CA and DNS SAN, exact enrolled server certificate (additional check during
+the standard WebPKI verification, before client authentication),
+client leaf/key and no system-root fallback. All WebPKI certificate/name
+and handshake signature methods are delegated to the unchanged verifier.
+Client resolver selection is observed and lack of client certificate request
+fails before H2. Selection alone is not remote enrollment proof; the
+authenticated cooperating relay must also accept the control exchange.
+No early data, TLS resumption, certificate-validation override, DNS
+lookup, or arbitrary endpoint fallback.
+
+The H2 control owner uses the same scoped run_tcp route guard, an actual
+host-unique channel identifier and actual H2 request stream ID, exact POST
+headers, bounded response header list and fixed 54-byte body; validates
+same-channel nonce, selected TCP-only capability and limits. The connection
+and H2 driver are scoped together and dropped on completion, error,
+timeout, route revocation or expiry. No spawned/detached driver or live
+socket/negotiated token leaves verify_control. Receipt only demonstrates
+authenticated control negotiation, not a reusable tunnel, clean peer
+GOAWAY, traffic or production reliability.
+
+Five independent actual localhost TLS/H2 tests cover exact control, six
+identity/ALPN failure modes (wrong pin, root, SAN, no client cert request,
+unapproved client and wrong ALPN), malformed control nonce/length, route
+revocation during a blocked exchange and pre-connect mismatched
+enrollment/invalid limit refusal. No client cert request explicitly
+returns authentication refusal. Fifteen final repeats (75/75); default
+full 96/96 and opt-in full 101/101, both Clippy all targets -D warnings,
+rustfmt and staged diff checks pass.
+
+Exact optional h2 0.4.21, http 1.6.0 and tokio-rustls 0.26.6 reuse the
+existing dev dependency pins; Cargo.lock unchanged and default normal/build
+package graph unchanged (compared sorted unique cargo tree). The feature
+adds 10 unique previously locked packages including those three, atomic-waker,
+equivalent, fnv, futures-sink, hashbrown, indexmap and tokio-util. GitHub
+public advisory query for all 10 exact versions returned no matches; that
+is not a security audit and hosted supply-chain checks remain mandatory.
+CI explicitly runs both default and opt-in tests/Clippy. Test-only
+credentials and local binder do not attest Android protection/binding.
+No feature flag in app UI, FFI, JNI or runtime outbound yet. Next build
+the TCP data owner within the authenticated guarded scope, then actual
+platform adapter and device tests.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

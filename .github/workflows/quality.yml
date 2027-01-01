@@ -99,6 +99,10 @@ jobs:
         working-directory: native/blackout-core
       - run: cargo test --locked
         working-directory: native/blackout-core
+      - run: cargo clippy --locked --all-targets --features shift-private-h2 -- -D warnings
+        working-directory: native/blackout-core
+      - run: cargo test --locked --features shift-private-h2
+        working-directory: native/blackout-core
       - name: Check formatting of migrated native files
         run: |
           rustfmt --edition 2021 --check --config skip_children=true \
@@ -109,6 +113,8 @@ jobs:
             native/blackout-core/src/shift/capsule.rs \
             native/blackout-core/src/shift/resources.rs \
             native/blackout-core/src/shift/host.rs \
+            native/blackout-core/src/shift/h2_host.rs \
+            native/blackout-core/src/shift/h2_host/tests.rs \
             native/blackout-core/src/shift/http3_fixture.rs \
             native/blackout-core/src/shift/http3_fixture/tcp_fixture.rs \
             native/blackout-core/src/shift/tests.rs \

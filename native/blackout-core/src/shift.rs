@@ -7,6 +7,8 @@
 //! transport negotiation before issuing a channel lease.
 
 pub mod capsule;
+#[cfg(feature = "shift-private-h2")]
+pub mod h2_host;
 pub mod host;
 pub mod resources;
 

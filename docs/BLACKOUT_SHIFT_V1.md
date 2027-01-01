@@ -37,7 +37,7 @@ transport or trusted network, while application traffic remains fail closed.
 
 A future HTTP adapter will use a fixed private control endpoint
 (e.g. POST /shift/v1/session) and enforce the body length before reading
-or allocating. No endpoint/HTTP adapter is shipped by this prototype.
+or allocating. No production endpoint/HTTP adapter is shipped by this prototype. A private test-only HTTP/2 loopback fixture now exercises this exact endpoint.
 All integers are unsigned network-order (big-endian). The entire body
 has fixed length, with no padding, strings, variable-length fields, reserved
 bits or trailing bytes. Reject unknown version/kind/bits or malformed fields.
@@ -117,12 +117,50 @@ promote a route. QUIC-native connection migration is a distinct feature;
 cross-transport session resumption and persistent identifiers require
 a separate reviewed design.
 
+## Authenticated HTTP/2 fixture checkpoint (2027-01-01)
+
+The test-only native/blackout-core/src/shift/http2_fixture.rs runs independent
+client and relay logic over a real ephemeral 127.0.0.1 TCP connection and also
+an in-memory duplex transport. The existing rustls provider is restricted to
+TLS 1.3, with ALPN h2, temporary generated CA and leaf certificates, actual
+mutual certificate authentication, exact provisioned client leaf authorization,
+standard server chain/hostname verification, no resumption or early data.
+The h2 implementation carries the control exchange as real HTTP/2
+POST request and response, split DATA frames, bounded fixed-size bodies,
+single stream, exact HTTPS authority/path/method/content headers, no trailers.
+The test relay negotiates synthetic capability masks solely to exercise the
+control exchange; no CONNECT data plane or forwarding is present.
+
+Negative fixtures reject a wrong CA/hostname/ALPN, TLS 1.2-only client,
+missing or unauthorized client certificate (including another leaf signed by
+the trusted client CA), malformed/oversize/truncated control bodies, wrong
+HTTP request attributes and unsupported required features. No public endpoint,
+actual user network settings, app VPN or deployed certificate is involved.
+Initial real TCP teardown reproduced ConnectionAborted after control success,
+and the in-memory counterpart reproduced BrokenPipe. The fixture now keeps
+underlying I/O ownership alive until both protocol drivers settle, performing
+actual TLS/H2 shutdown while retaining the underlying read/write owner;
+on refusal it drops the refused endpoint immediately so the peer cannot hang.
+Both positive tests require clean driver results and zero lingering I/O
+owners; repeated negative cases must settle within the deadline. No teardown
+error suppression or fixed-delay workaround. Six fixture tests passed ten consecutive runs; full Rust 51/51, Clippy and format checks passed.
+
+The exact four additional dependencies (h2 0.4.21, http 1.6.0,
+tokio-rustls 0.26.6 with ring, rcgen 0.14.12 with ring) are test-only;
+no new normal/build dependency graph members. They come from their
+official crates.io entries, with 35 new lock package entries including
+optional transitive packages, no pre-existing package version changed.
+GitHub's public advisory lookup returned no matches for all 35 exact new
+versions; local OSV returned HTTP 403, so the mandatory hosted supply-chain
+checks still have to validate the exact graph before acceptance. This is
+not an independent complete security audit.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests
 are in native/blackout-core/src/shift/tests.rs. It has no production
 OutboundConfig variant, FFI, Android runtime entry, listeners, DNS traffic,
-or configuration/UI promotion. Fixed-array codec, checked flags/lengths,
+or configuration/UI promotion. The private test-only H2 fixture is not linked into the normal application. Fixed-array codec, checked flags/lengths,
 one-shot request ownership and control negotiation can be tested offline.
 The hosted source checks do not demonstrate tunnel throughput, thermal
 behavior, regional reachability or resistance to censorship. Require

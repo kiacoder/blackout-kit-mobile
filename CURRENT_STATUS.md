@@ -245,6 +245,41 @@ Android integration, actual CONNECT traffic or relay deployment in this
 commit. Next is a cooperating, authenticated transport adapter in a local
 controlled fixture, not promotion of this control codec as a VPN engine.
 
+## Shift authenticated HTTP/2 loopback fixture
+
+At the 22:27 Tehran check on exact d8e226b, eight of nine hosted workflows
+passed, including both native host jobs, Tests and patched Go candidates.
+Unsigned iOS 53182723757 was still queued; the already committed Shift
+control change and this independent fixture remain local until that gate.
+
+Shift now exercises the real standard HTTP/2 control exchange through
+mutually authenticated rustls TLS 1.3 over a private ephemeral loopback TCP
+connection, and through an in-memory duplex stream. The test-only relay
+requires the exact provisioned client certificate in addition to normal
+chain verification; the client checks the server CA and DNS SAN, real h2
+ALPN and TLS 1.3. Fresh temporary keys; no early data or resumed connection.
+Bounded 40/54-byte HTTP bodies, split DATA frames, precise request/response
+headers and exact protocol negotiation. Negative tests include wrong server
+identity/root/ALPN, TLS 1.2, missing or wrong client identity, malformed
+requests, lengths, trailers and required unsupported transport features.
+The initial TCP ConnectionAborted and duplex BrokenPipe during driver
+teardown were reproduced and resolved by retaining both underlying I/O
+owners until the two TLS/H2 drivers complete; failed endpoints are dropped
+immediately to avoid a peer wait. Both positive tests now require clean
+shutdown and assert no retained owners. No error acceptance/suppression.
+
+Six focused fixture tests passed 10 consecutive runs (60/60), full locked
+offline Rust 51/51, Clippy all-targets with warnings denied and explicit
+rustfmt passed. The four exact dev-only crates add 35 lock records (including
+optional transitive records), no old version changes and none of those new
+packages occurs in the normal/build dependency tree. GitHub advisory query
+returned no matches for exact new versions; direct OSV returned 403, local
+cargo-deny absent. Full hosted Rust dependency policy and PR scan still
+mandatory. Documentation: [Shift v1](docs/BLACKOUT_SHIFT_V1.md).
+No production HTTP/TLS adapter, CONNECT forwarding, QUIC/H3, deployed
+relay, VPN socket protection or site/ISP claim. The fixture is test-only,
+authorized loopback and in-memory, with no external traffic.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

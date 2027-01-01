@@ -393,3 +393,6 @@ impl RelayControl {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod http2_fixture;

@@ -666,6 +666,42 @@ library link execution or Android physical socket proof yet. Separate
 CI opt-in Android cross-check added for ARM64 and ARM32. Exact ff1e47a
 seven hosted checks green; iOS runner still queued at last check.
 
+## Linked Android ARM64 Shift binding probe (2027-01-02)
+
+Draft ff1e47a passed all eight hosted workflows after the infrastructure-only
+macOS runner failure retry (iOS 53194126261 attempt 2). The next verified
+TCP/IP resource commit 2065e8f was fast-forwarded to open draft PR #29.
+Fresh CI pending. No merge/release.
+
+Actual NDK28 Android ARM64 debug link of shift-private-h2 produced
+an ELF64 AArch64 shared library, 62,739,176 bytes, SHA256
+89754925976db42bf4f179a75e60650e2e84125fc05ff1823b4cc9394ad4bfa6.
+Dynamic symbols include exact ShiftRouteNative registerRoute/revokeRoute
+plus all six existing BlackoutCoreEngine JNI exports. Separate additional
+default-off shift-private-probe feature links a no-connect diagnostic
+probeBinding (actual unconnected socket, borrowed FD callback, original
+still valid, then close). Probe-only symbol is absent from the ordinary
+opt-in binder artifact. No production library overwritten.
+
+The isolated ARM64 debug APK/test runner is built locally using an explicit
+enableShiftBindingProbe flag and separately named staged alias. Source ELF,
+exact three JNI exports and SHA256 verified; release dry-run with this flag
+refused during configuration. Staged and packaged library 63,209,016 bytes
+exact SHA256 a787f1bce16130b55432566bcbed7d5b450ae7e3c6db9f4bccce26edf587339c.
+App APK package com.blackoutkit.vpn.shiftbindingtest, ARM64 only,
+157,589,957 bytes SHA256
+262cc0f63b27db77c62a5f5a6b450040a32ef892272139cb513428e768f4f296;
+test APK 75,148 bytes SHA256
+fd18409760f39034950f01a91e6ab5add0c7e6ad251948f01aac6a165fcd4145,
+runner com.blackoutkit.vpn.ShiftBindingAcceptance targets that isolated app.
+Both actually packaged, not installed or launched. Test source performs
+real JNI/PFD socket duplication and simulated protect/bind decisions with
+refusal and revocation checks. No VpnService consent, TUN, connection or
+live network test. Actual Android protect/bind on a selected physical
+network still needs controlled device acceptance. Two Python staging tests,
+Ruff and Kotlin lint/Detekt passed. Probe-feature host Rust 108/108 and
+Clippy all-targets -D warnings passed.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

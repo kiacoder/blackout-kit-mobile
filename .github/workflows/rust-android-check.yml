@@ -45,6 +45,6 @@ jobs:
         working-directory: native/blackout-core
         run: cargo ndk -t arm64-v8a -t armeabi-v7a build --release --locked
 
-      - name: Cross-check default-off Shift Android binding ABI
+      - name: Cross-check default-off Shift Android binding and probe ABI
         working-directory: native/blackout-core
-        run: cargo ndk -t arm64-v8a -t armeabi-v7a check --locked --features shift-private-h2
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a check --locked --features shift-private-probe

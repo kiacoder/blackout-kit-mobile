@@ -14,6 +14,8 @@ crate-type = ["cdylib", "staticlib", "lib"]
 default = []
 # Private host control adapter only; never enabled by app configuration.
 shift-private-h2 = ["dep:h2", "dep:http", "dep:tokio-rustls"]
+# Isolated instrumentation ABI only; never a normal engine capability.
+shift-private-probe = ["shift-private-h2"]
 
 [dependencies]
 # Async Runtime & Core Utilities

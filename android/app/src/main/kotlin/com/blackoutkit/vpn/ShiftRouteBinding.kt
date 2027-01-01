@@ -21,6 +21,9 @@ internal object ShiftRouteNative {
     ): Long
 
     external fun revokeRoute(handle: Long): Boolean
+
+    // Only the additional shift-private-probe test feature exports this.
+    external fun probeBinding(handle: Long): Int
 }
 
 internal interface ShiftRouteNativeApi {

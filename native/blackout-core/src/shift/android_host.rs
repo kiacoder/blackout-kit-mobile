@@ -207,3 +207,45 @@ pub extern "system" fn Java_com_blackoutkit_vpn_ShiftRouteNative_revokeRoute(
         JNI_FALSE
     }
 }
+
+/// Isolated instrumentation-only probe. Creates an actual unconnected
+/// Android TCP socket, calls the registered binder, checks the original is
+/// still open, then drops it. NO connect, DNS, traffic or TUN. A simulated
+/// callback success is not proof of VpnService protection.
+#[cfg(feature = "shift-private-probe")]
+#[no_mangle]
+pub extern "system" fn Java_com_blackoutkit_vpn_ShiftRouteNative_probeBinding(
+    _env: JNIEnv<'_>,
+    _object: JObject<'_>,
+    handle: jlong,
+) -> jint {
+    let Some(route) = acquire_route(handle) else {
+        return -1;
+    };
+    let endpoint = route.permit.endpoint();
+    let socket = if endpoint.is_ipv4() {
+        TcpSocket::new_v4()
+    } else {
+        TcpSocket::new_v6()
+    };
+    let Ok(socket) = socket else {
+        return -3;
+    };
+    if !route.permit.is_current() {
+        return -1;
+    }
+    let bound = route
+        .binder
+        .protect_and_bind(&socket, route.permit.route_id(), endpoint);
+    if !route.permit.is_current() {
+        return -1;
+    }
+    if bound.is_err() {
+        return -2;
+    }
+    // The callback must never close the original Rust socket.
+    if socket.local_addr().is_err() {
+        return -3;
+    }
+    0
+}

@@ -47,6 +47,22 @@ def versionParts = pubspecVersion.tokenize('+')
 def flutterVersionName = versionParts[0]
 def flutterVersionCode = versionParts.size() > 1 ? versionParts[1] : '1'
 
+// Isolated ARM64 debug JNI probe, never a distribution build. The separate
+// library name avoids replacing the existing app Rust library.
+def shiftBindingProbe = project.findProperty("enableShiftBindingProbe") == "true"
+if (shiftBindingProbe && (
+        project.findProperty("target-platform") != "android-arm64" ||
+        gradle.startParameter.taskNames.isEmpty() ||
+        !gradle.startParameter.taskNames.every { it.tokenize(":").last() in
+                ["assembleDebug", "assembleDebugAndroidTest", "compileDebugAndroidTestKotlin"] } ||
+        ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels",
+         "enableMihomo", "enableMihomoEmulator", "enableMihomoDirectTun",
+         "enableMihomoHookTrace", "enableMihomoReadyAfterConfig",
+         "enableOpenVpnCandidate", "enableOpenVpnEmulator", "enableDualEngineTest",
+         "enableUiPerformanceLab"].any { project.findProperty(it) == "true" })) {
+    throw new GradleException("Shift binding probe requires isolated ARM64 debug tasks")
+}
+
 android {
     // Builds libfdlauncher.so, the fork+dup2+exec helper that can pass the
     // VPN's TUN file descriptor to a subprocess (Java's ProcessBuilder
@@ -79,7 +95,9 @@ android {
 
     defaultConfig {
         applicationId "com.blackoutkit.vpn"
-        if (project.findProperty("enableProcessGuardExperiment") == "true") {
+        if (shiftBindingProbe) {
+            testInstrumentationRunner "com.blackoutkit.vpn.ShiftBindingAcceptance"
+        } else if (project.findProperty("enableProcessGuardExperiment") == "true") {
             testInstrumentationRunner "com.blackoutkit.vpn.ProcessGuardAcceptance"
         } else if (project.findProperty("enableMihomoEmulator") == "true") {
             testInstrumentationRunner "com.blackoutkit.vpn.MihomoEmulatorAcceptance"
@@ -140,6 +158,28 @@ android {
         }
     }
 
+    if (shiftBindingProbe) {
+        def probeDir = rootProject.file("../.cache/shift-binding-probe-jni")
+        def probeLibrary = new File(probeDir, "arm64-v8a/libblackout_shift_probe.so")
+        def probeManifest = new File(probeDir, "SHIFT_PROBE_PROVENANCE.json")
+        if (!probeLibrary.isFile() || !probeManifest.isFile()) {
+            throw new GradleException("Missing isolated staged Shift binding-probe library/provenance")
+        }
+        def provenance = new groovy.json.JsonSlurper().parse(probeManifest)
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        probeLibrary.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int count
+            while ((count = stream.read(buffer)) > 0) {
+                digest.update(buffer, 0, count)
+            }
+        }
+        if (provenance.feature != "shift-private-probe" || provenance.abi != "arm64-v8a" ||
+                provenance.bytes != probeLibrary.length() || provenance.sha256 != digest.digest().encodeHex().toString()) {
+            throw new GradleException("Shift binding-probe staged provenance/hash mismatch")
+        }
+        sourceSets.debug.jniLibs.srcDir probeDir
+    }
     // Development artifacts live outside tracked jniLibs and only enter debug.
     if (project.findProperty("enableNativeTunnels") == "true") {
         def nativeDir = rootProject.file("../.cache/native-tunnel-jni")
@@ -277,7 +317,10 @@ android {
             }
             // Explicit test-distribution mode: install beside the production app
             // instead of replacing a release-signed com.blackoutkit.vpn build.
-            if (project.findProperty("enableProcessGuardExperiment") == "true") {
+            if (shiftBindingProbe) {
+                applicationIdSuffix ".shiftbindingtest"
+                versionNameSuffix "-shift-binding-test"
+            } else if (project.findProperty("enableProcessGuardExperiment") == "true") {
                 applicationIdSuffix ".guardtest"
                 versionNameSuffix "-guard-test"
             } else if (directArmCandidate) {
@@ -340,6 +383,10 @@ android {
         // APK. If you ever need them back, delete the two `exclude` lines below.
         // Extract to nativeLibraryDir at install time (see the comment above).
         jniLibs.useLegacyPackaging = true
+        if (shiftBindingProbe) {
+            // Preserve the exact staged diagnostic library bytes for ABI proof.
+            jniLibs.keepDebugSymbols += ["**/libblackout_shift_probe.so"]
+        }
         if (project.findProperty("enableOpenVpnCandidate") == "true") {
             jniLibs.keepDebugSymbols += ["**/libopenvpn-candidate.so"]
         }
@@ -353,6 +400,9 @@ android {
         }
 
         exclude 'lib/x86/**'
+        if (shiftBindingProbe) {
+            exclude 'lib/armeabi-v7a/**'
+        }
         if (project.findProperty("enableOpenVpnEmulator") == "true" || mihomoEmulator || uiPerformanceLab) {
             exclude 'lib/arm64-v8a/**'
             exclude 'lib/armeabi-v7a/**'

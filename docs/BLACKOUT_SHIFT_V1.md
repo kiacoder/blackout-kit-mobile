@@ -699,6 +699,51 @@ Rust 100/100, opt-in 108/108, both Clippy all-targets -D warnings passed;
 registry expiry timing hardened and four final tests rerun. No device
 installation, external traffic, or production promotion.
 
+## Linked Android libraries and isolated no-connect probe
+
+Actual Android ARM64 NDK28 debug link of shift-private-h2 produced an
+ELF64 AArch64 shared object (62,739,176 bytes,
+SHA256 89754925976db42bf4f179a75e60650e2e84125fc05ff1823b4cc9394ad4bfa6).
+Dynamic symbol inspection confirmed registerRoute/revokeRoute and all
+six existing BlackoutCoreEngine JNI symbols. No production library
+was overwritten. A separate opt-in shift-private-probe feature exports
+only one additional test API (probeBinding): obtain a registered route,
+create an actual unconnected TCP socket, invoke the same borrowed-fd
+binder, confirm original socket remains open, drop it. No connect,
+DNS, TUN or traffic. Revoked, refused and socket-failure states distinct.
+
+tool/stage_shift_binding_probe.py admits only an ELF64 AArch64 shared
+object with exactly the three Shift probe JNI exports; stages a separate
+libblackout_shift_probe.so alias in ignored .cache with byte/hash provenance.
+Two Python tests verify ELF and missing/extra symbol refusal. Build
+enableShiftBindingProbe requires explicit isolated ARM64 debug tasks,
+refuses release/other experimental flags, validates staged hash, keeps
+debug bytes intact, excludes ARM32 and uses applicationIdSuffix
+.shiftbindingtest (not the production application ID). Release dry-run
+with the probe flag correctly failed during configuration. Both isolated
+ARM64 app and instrumentation APK compiled/packaged using local JDK17.
+
+Probe library 63,209,016 bytes, SHA256
+a787f1bce16130b55432566bcbed7d5b450ae7e3c6db9f4bccce26edf587339c;
+APK zip inspection verified identical alias bytes and ARM64-only native
+contents. App com.blackoutkit.vpn.shiftbindingtest (157,589,957 bytes,
+SHA256 262cc0f63b27db77c62a5f5a6b450040a32ef892272139cb513428e768f4f296);
+test com.blackoutkit.vpn.shiftbindingtest.test (75,148 bytes,
+SHA256 fd18409760f39034950f01a91e6ab5add0c7e6ad251948f01aac6a165fcd4145).
+Manifest confirms runner com.blackoutkit.vpn.ShiftBindingAcceptance and
+target package exactly the private app. Neither installed nor launched.
+
+Only an explicit shift-binding-abi instrumentation mode on that isolated
+64-bit app will call the native probe; it uses actual Android
+ParcelFileDescriptor.fromFd/fstat/close, with simulated protect/bind
+decisions, failure, duplicate cleanup and reentrant route revocation.
+No service consent changes or actual VpnService/Network calls are made
+in this ABI fixture; it is not physical Android binding acceptance.
+Real platform protection/route, device traffic and release validation
+remain separate. Ruff, Python staging unit tests and Kotlin strict checks
+passed. Host Rust with shift-private-probe 108/108 and Clippy all-targets
+-D warnings passed. No dependency/lock changes, no production package change.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

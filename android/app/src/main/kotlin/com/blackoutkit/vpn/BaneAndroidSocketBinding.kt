@@ -58,9 +58,25 @@ internal object BaneAndroidSocketBinding {
     ): BaneSocketBindingGate =
         BaneSocketBindingGate(
             current = current,
-            eligible = { policy.admits(manager.getNetworkCapabilities(network)?.toBaneFacts()) },
+            eligible = { isEligible(manager, network, policy) },
             duplicate = { fd -> AndroidBorrowedSocket(service, network, ParcelFileDescriptor.fromFd(fd)) },
         )
+
+    fun isEligible(
+        manager: ConnectivityManager,
+        network: Network,
+        policy: BaneNetworkBindingPolicy,
+    ): Boolean =
+        try {
+            policy.admits(manager.getNetworkCapabilities(network)?.toBaneFacts())
+        } catch (_: SecurityException) {
+            false
+        }
+
+    fun admits(
+        policy: BaneNetworkBindingPolicy,
+        capabilities: NetworkCapabilities,
+    ): Boolean = policy.admits(capabilities.toBaneFacts())
 
     private fun NetworkCapabilities.toBaneFacts(): BaneNetworkFacts =
         BaneNetworkFacts(

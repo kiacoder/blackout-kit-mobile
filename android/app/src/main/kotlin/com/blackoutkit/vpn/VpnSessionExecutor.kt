@@ -20,11 +20,27 @@ internal class VpnSessionExecutor(
     private val generation = AtomicLong()
     private val gate = Any()
     private var closed = false
+    private val executing = ThreadLocal<Boolean>()
+
+    fun isOwnerThread(): Boolean = executing.get() == true
+
+    private fun executeOwned(action: () -> Unit) {
+        worker.execute {
+            executing.set(true)
+            try {
+                action()
+            } finally {
+                executing.remove()
+            }
+        }
+    }
 
     inner class Ticket internal constructor(
         private val value: Long,
     ) {
         fun isCurrent(): Boolean = generation.get() == value
+
+        fun belongsTo(owner: VpnSessionExecutor): Boolean = owner === this@VpnSessionExecutor
 
         fun publish(action: () -> Unit) {
             dispatch { if (isCurrent()) action() }
@@ -46,10 +62,10 @@ internal class VpnSessionExecutor(
         synchronized(gate) {
             if (closed) return@synchronized null
             val ticket = Ticket(generation.incrementAndGet())
-            worker.execute {
+            executeOwned {
                 var success = false
                 try {
-                    if (!ticket.isCurrent()) return@execute
+                    if (!ticket.isCurrent()) return@executeOwned
                     try {
                         cleanup()
                         if (ticket.isCurrent()) success = start(ticket)
@@ -88,7 +104,7 @@ internal class VpnSessionExecutor(
         if (closed) return@synchronized
         val ticket = Ticket(generation.incrementAndGet())
         if (close) closed = true
-        worker.execute {
+        executeOwned {
             var cleaned = false
             try {
                 cleanup()
@@ -106,7 +122,7 @@ internal class VpnSessionExecutor(
         ticket: Ticket,
         action: () -> Unit,
     ) = synchronized(gate) {
-        if (closed || !ticket.isCurrent()) return@synchronized
-        worker.execute { if (ticket.isCurrent()) action() }
+        if (closed || !ticket.belongsTo(this) || !ticket.isCurrent()) return@synchronized
+        executeOwned { if (ticket.isCurrent()) action() }
     }
 }

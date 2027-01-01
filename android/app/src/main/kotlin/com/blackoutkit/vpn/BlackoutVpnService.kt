@@ -6,6 +6,8 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Build
 import android.os.Handler
@@ -217,8 +219,73 @@ class BlackoutVpnService : VpnService() {
     private val dns = DnsSetup()
     private val monitor = EngineMonitor()
     private val notification = ForegroundNotification()
+    private val shiftRoutes = ShiftServiceRouteOwner<Network, NetworkCapabilities>()
+    internal val shift = ShiftSetup()
     internal val availableNetworks by lazy {
-        AvailableNetworkMonitor(getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager)
+        AvailableNetworkMonitor(
+            getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager,
+            shiftRoutes::networkLost,
+            shiftRoutes::networkChanged,
+        )
+    }
+
+    internal inner class ShiftSetup {
+        /**
+         * Private future engine adapter, on the serialized session worker only.
+         * No Intent, Flutter, or protocol configuration can invoke it today.
+         * Caller supplies consented policy, literal endpoint and thread-safe session budget.
+         */
+        fun open(
+            ticket: VpnSessionExecutor.Ticket,
+            network: Network,
+            policy: BaneNetworkBindingPolicy,
+            spec: ShiftRouteSpec,
+            policyCurrent: () -> Boolean,
+        ): Long? {
+            if (!sessions.isOwnerThread()) return null
+            val manager = getSystemService(CONNECTIVITY_SERVICE) as ConnectivityManager
+            val current = {
+                ticket.belongsTo(sessions) &&
+                    ticket.isCurrent() &&
+                    EngineSessionAdmission.process.owns(sessionOwner) &&
+                    VpnService.prepare(this@BlackoutVpnService) == null &&
+                    policyCurrent() &&
+                    BaneAndroidSocketBinding.isEligible(manager, network, policy) &&
+                    availableNetworks.underlyingSnapshot()?.contains(network.networkHandle) == true
+            }
+            return shiftRoutes.open(
+                network = network,
+                current = current,
+                eventEligible = { BaneAndroidSocketBinding.admits(policy, it) },
+                enqueue = { action ->
+                    sessions.forCurrent(ticket) {
+                        try {
+                            action()
+                        } catch (_: Exception) {
+                            stopAfterShiftCleanupFailure()
+                        } catch (_: LinkageError) {
+                            stopAfterShiftCleanupFailure()
+                        }
+                    }
+                },
+                create = { admitted ->
+                    ShiftRouteBinding.forNetwork(
+                        ShiftPhysicalNetwork(this@BlackoutVpnService, manager, network, policy, admitted),
+                        spec,
+                    )
+                },
+            )
+        }
+
+        private fun stopAfterShiftCleanupFailure() {
+            Log.w(TAG, "Private Shift route cleanup unconfirmed")
+            sessions.stop(cleanup = ::teardown, complete = { current, cleaned ->
+                if (current) {
+                    notifyStatus(if (cleaned) "disconnected" else "error")
+                    if (cleaned) finishService()
+                }
+            })
+        }
     }
 
     private var tun: ParcelFileDescriptor? = null
@@ -422,6 +489,7 @@ class BlackoutVpnService : VpnService() {
             stopEnginesBeforeRelease(
                 stops =
                     listOf(
+                        shiftRoutes::close,
                         XrayEngine::stop,
                         EngineRunner::stop,
                         BlackoutCoreEngine::stop,

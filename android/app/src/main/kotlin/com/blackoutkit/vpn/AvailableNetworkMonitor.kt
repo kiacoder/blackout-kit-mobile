@@ -11,6 +11,8 @@ import android.util.Log
 @SuppressLint("MissingPermission")
 internal class AvailableNetworkMonitor(
     private val manager: ConnectivityManager,
+    private val networkLost: (Network) -> Unit = {},
+    private val networkChanged: (Network, NetworkCapabilities) -> Unit = { _, _ -> },
 ) {
     private val registry = AvailableNetworkRegistry<Network>()
     private val callback =
@@ -19,8 +21,16 @@ internal class AvailableNetworkMonitor(
                 registry.available(network)
             }
 
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                if (!closed) networkChanged(network, networkCapabilities)
+            }
+
             override fun onLost(network: Network) {
                 registry.lost(network)
+                if (!closed) networkLost(network)
             }
         }
     private var registered = false

@@ -4,7 +4,6 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.VpnService
 import androidx.annotation.Keep
-import java.io.Closeable
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** Private ABI, linked only by the explicit native shift-private-h2 feature.
@@ -100,7 +99,7 @@ internal class ShiftRouteBinding private constructor(
     private val port: Int,
     private val gate: BaneSocketBindingGate,
     private val native: ShiftRouteNativeApi,
-) : Closeable {
+) : ShiftOwnedRoute {
     private val endpoint = address.copyOf()
     private val closed = AtomicBoolean(false)
 
@@ -124,7 +123,7 @@ internal class ShiftRouteBinding private constructor(
             !closed.get()
 
     /** Handle is an opaque registry identity, not a native address. */
-    fun nativeHandle(): Long? = handle.takeIf { it > 0 && !closed.get() }
+    override fun nativeHandle(): Long? = handle.takeIf { it > 0 && !closed.get() }
 
     /** Host must close on network loss, permission withdrawal, expiry, or
      * service teardown; fail closed before asking native to revoke scopes.

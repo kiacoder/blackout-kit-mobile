@@ -760,6 +760,33 @@ passed; pinned Kotlin formatting and strict Detekt passed. No native ABI
 changes, device traffic or app activation. Active service ticket/network
 loss ownership is still a separate integration gate.
 
+## Service-owned private route lifecycle
+
+BlackoutVpnService now owns one private Shift route slot. Its future
+engine setup adapter refuses calls outside its serialized worker or with
+a foreign/stale session ticket, no process engine ownership, missing VPN
+consent, unapproved policy/budget, ineligible physical network, or no
+passive membership evidence. No existing Intent, Flutter channel,
+protocol/profile selector or transport starts this adapter. The BANE
+borrowed-socket callback checks the same lease before and during binding.
+Exact network-loss and incompatible capability events invalidate the
+lease immediately and queue cleanup on the matching session worker.
+Capability events use the supplied Android snapshot rather than asking
+the OS for an event-time snapshot again. Late callbacks cannot close a
+replacement lease. Revocation failure retains the closed-to-admission
+slot for retry, and unconfirmed cleanup stops the owning session.
+Normal service teardown includes route revoke before descriptor release.
+The native permit still bounds the route lifetime; a service-side expiry
+cleanup timer and live native transport invocation are additional gates.
+
+Five new JVM owner tests cover exact loss, unrelated network, loss
+during registration, capability withdrawal, stale callback, one-slot
+admission, failed cleanup retry and release order. A separate executor
+regression rejects foreign tickets and confirms worker ownership.
+188 Android JVM tests in 31 suites pass, no failures/errors/skips.
+This is source integration and simulated lifecycle evidence, not
+physical-device transport, handover, or an active VPN implementation.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

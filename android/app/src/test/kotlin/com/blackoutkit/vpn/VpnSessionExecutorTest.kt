@@ -37,6 +37,42 @@ class VpnSessionExecutorTest {
     }
 
     @Test
+    fun foreignTicketCannotQueueActionOnDifferentOwner() {
+        val first = VpnSessionExecutor(dispatch = { it() })
+        val second = VpnSessionExecutor(dispatch = { it() })
+        val started = CountDownLatch(2)
+        val settled = CountDownLatch(1)
+        val forbidden = CountDownLatch(1)
+        assertFalse(first.isOwnerThread())
+        assertFalse(second.isOwnerThread())
+        val foreign =
+            checkNotNull(
+                first.start({}, {
+                    started.countDown()
+                    true
+                }, {}),
+            )
+        val local =
+            checkNotNull(
+                second.start({}, {
+                    started.countDown()
+                    true
+                }, {}),
+            )
+        assertTrue(started.await(2, TimeUnit.SECONDS))
+        second.forCurrent(foreign) { forbidden.countDown() }
+        second.forCurrent(local) {
+            assertTrue(second.isOwnerThread())
+            assertFalse(first.isOwnerThread())
+            settled.countDown()
+        }
+        assertTrue(settled.await(2, TimeUnit.SECONDS))
+        assertEquals(1L, forbidden.count)
+        first.stop(cleanup = {}, close = true)
+        second.stop(cleanup = {}, close = true)
+    }
+
+    @Test
     fun staleTicketCannotPublishAfterNewGenerationStarts() {
         val executor = VpnSessionExecutor(dispatch = { it() })
         val firstStarted = CountDownLatch(1)

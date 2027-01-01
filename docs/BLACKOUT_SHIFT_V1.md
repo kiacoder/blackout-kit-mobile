@@ -610,6 +610,48 @@ No feature flag in app UI, FFI, JNI or runtime outbound yet. Next build
 the TCP data owner within the authenticated guarded scope, then actual
 platform adapter and device tests.
 
+## Scoped authenticated H2 TCP host data operation
+
+The opt-in h2_host/tcp.rs runtime-source adapter now uses the exact same
+authenticated H2 control owner (no duplicate TLS configuration or second
+connection). A typed host-granted numeric target with finite private byte
+and deadline limits is separate from the enrolled physical relay endpoint.
+An authority-form CONNECT on a distinct actual H2 request stream must
+receive a successful response before sending any application data.
+The relay separately authorizes the destination; no DNS, direct fallback
+or peer-supplied target lookup. Unspecified/multicast/broadcast/port-zero
+and ambiguous scoped IPv6 destinations are refused.
+
+The host transfers ownership of a local AsyncRead/AsyncWrite duplex
+endpoint to the guard. One shared SessionGate excludes the actual control
+stream, charges before each nonempty payload delivery, uses 1024-byte
+chunks bounded by the negotiated limit, waits H2 send-window capacity and
+returns receive capacity only after local writes. Synchronous meter locks
+are not held across awaits. Concurrent directional pumps support FIN and
+half-close; errors cancel the other pump. All work and driver run directly
+within the same RoutePermit future, so expiry/revoke cancels active data
+and no live network socket, bearer token, detached task or sender escapes.
+Only a closed receipt with local sent/received bytes and stream IDs is
+returned. Not general remote-delivery or clean GOAWAY certification.
+
+Actual mutual-TLS guarded client plus independent H2 relay and local TCP
+echo prove 65,536 exact bytes in both directions (client local duplex
+bytes and independent target counter), distinct stream IDs and normal
+half-close. Wrong CONNECT authority causes zero target dials. Client
+4KiB budget explicitly refuses excess before delivery; measured target
+reads cannot exceed the cap. A live route revocation after one actual
+target byte closes the transport during blocked receive, returning a
+revocation error, not a successful proof. No external traffic. Eight
+host adapter tests repeated 20 times (160/160); full locked offline
+opt-in 104/104 and default 96/96, both Clippy all-targets -D warnings
+and formatting checks passed. No dependency or lock change.
+
+This is a default-off source adapter for controlled TCP operations.
+Production mobile packet-to-flow integration, actual Android protected
+network binder and cancellation owner, real relay deployment authorization,
+UDP/IP and H3 runtime adapters, field performance/thermal and DNS/leak
+testing remain separate gates.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

@@ -17,6 +17,7 @@ use rustls::{
     CertificateError, ClientConfig, DigitallySignedStruct, ProtocolVersion, RootCertStore,
     SignatureScheme,
 };
+use std::future::Future;
 use std::{
     fmt,
     net::SocketAddr,
@@ -28,6 +29,8 @@ use std::{
 };
 use tokio::{net::TcpStream, time::timeout};
 use tokio_rustls::TlsConnector;
+mod tcp;
+pub use tcp::{run_tcp_flow, TcpFlowProof, TcpFlowSpec};
 
 const ALPN: &[u8] = b"h2";
 const BODY_TYPE: &str = "application/octet-stream";
@@ -53,6 +56,8 @@ pub enum H2HostError {
     Negotiation(#[from] ShiftError),
     #[error("control deadline expired")]
     Timeout,
+    #[error("Shift stream resource admission failed")]
+    Resource(#[from] super::resources::ResourceError),
     #[error("connection ended before control response")]
     Closed,
 }
@@ -260,20 +265,39 @@ pub async fn verify_control(
     let material = enrollment.tls_config()?;
     let result = permit
         .run_tcp(binder, WAIT, |stream| async move {
-            Ok(timeout(WAIT, negotiate(stream, material, payload_limit))
-                .await
-                .map_err(|_| H2HostError::Timeout)
-                .and_then(|result| result))
+            Ok(timeout(
+                WAIT,
+                negotiate(
+                    stream,
+                    material,
+                    payload_limit,
+                    |session, stream_id, _sender| async move {
+                        Ok(ControlProof {
+                            selected: session.selected(),
+                            payload_limit: session.payload_limit(),
+                            request_stream_id: stream_id,
+                        })
+                    },
+                ),
+            )
+            .await
+            .map_err(|_| H2HostError::Timeout)
+            .and_then(|result| result))
         })
         .await?;
     result
 }
 
-async fn negotiate(
+async fn negotiate<T, F, Fut>(
     stream: TcpStream,
     material: TlsMaterial,
     payload_limit: u16,
-) -> Result<ControlProof, H2HostError> {
+    after_control: F,
+) -> Result<T, H2HostError>
+where
+    F: FnOnce(Negotiated, u32, h2::client::SendRequest<Bytes>) -> Fut,
+    Fut: Future<Output = Result<T, H2HostError>>,
+{
     let TlsMaterial {
         config,
         selected: client_selected,
@@ -337,16 +361,12 @@ async fn negotiate(
             return Err(H2HostError::Response);
         }
         let session = control.complete(channel, &bytes)?;
-        Ok(ControlProof {
-            selected: session.selected(),
-            payload_limit: session.payload_limit(),
-            request_stream_id: stream_id,
-        })
+        after_control(session, stream_id, sender).await
     };
     tokio::pin!(exchange);
     tokio::pin!(driver);
-    // No detached task. On success this proof closes the connection by
-    // dropping the driver; on revocation the entire future is dropped.
+    // No detached task. Control and the optional data owner are driven on
+    // the same scoped H2 connection. Completion/error/revocation drops it.
     tokio::select! {
         biased;
         result = &mut exchange => result,

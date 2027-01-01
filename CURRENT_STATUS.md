@@ -610,6 +610,30 @@ hosted supply-chain checks remain required. No external relay or Android
 binding change. Next: same scoped host connection TCP data operation and
 real Android platform binder.
 
+## Shift guarded H2 TCP host data path
+
+The default-off shift-private-h2 feature now transfers actual TCP payload
+after authenticated control on that same revocable protected-relay scope.
+A trusted host grants one exact numeric CONNECT target, separately from
+the enrolled relay; relay must independently authorize it. The host owns
+one local duplex endpoint. Actual control/data stream IDs, one-shot gate,
+bounded per-direction byte/record budget, 1024-byte chunks, H2 flow
+control and half-close. No DNS, default/direct fallback, detached driver,
+returned live socket or app configuration. A successful receipt includes
+local sent/received bytes, not general remote delivery certification.
+Expired/revoked route cancels the same connection and transfer future.
+
+Real mutual-TLS/H2 independent loopback relay and TCP target tests prove
+65,536 byte-exact bidirectional transfer from a local duplex source with
+distinct stream IDs and actual target receipt. Wrong CONNECT authority
+is denied before target dial; a 4KiB client budget blocks excess target
+delivery, and active route revocation after one byte closes the scoped
+transport. Eight host tests repeated 20 times (160/160), full opt-in Rust
+104/104, default 96/96, both Clippy all-targets -D warnings and rustfmt
+passed. No extra dependency/lock change or Android app promotion. Exact
+draft ff1e47a five of eight hosted green: Tests/Go still running, iOS
+queued when checked.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

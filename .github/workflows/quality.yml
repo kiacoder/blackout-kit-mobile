@@ -114,6 +114,7 @@ jobs:
             native/blackout-core/src/shift/resources.rs \
             native/blackout-core/src/shift/host.rs \
             native/blackout-core/src/shift/h2_host.rs \
+            native/blackout-core/src/shift/h2_host/tcp.rs \
             native/blackout-core/src/shift/h2_host/tests.rs \
             native/blackout-core/src/shift/http3_fixture.rs \
             native/blackout-core/src/shift/http3_fixture/tcp_fixture.rs \

@@ -6,11 +6,15 @@
 //! The host must actually verify TLS, both peer identities and the HTTP
 //! transport negotiation before issuing a channel lease.
 
+#[cfg(all(target_os = "android", feature = "shift-private-h2"))]
+pub mod android_host;
 pub mod capsule;
 #[cfg(feature = "shift-private-h2")]
 pub mod h2_host;
 pub mod host;
 pub mod resources;
+#[cfg(any(test, all(target_os = "android", feature = "shift-private-h2")))]
+mod route_registry;
 
 use ring::rand::{SecureRandom, SystemRandom};
 use std::num::NonZeroU64;

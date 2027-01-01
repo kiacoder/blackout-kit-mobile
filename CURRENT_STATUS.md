@@ -634,6 +634,38 @@ passed. No extra dependency/lock change or Android app promotion. Exact
 draft ff1e47a five of eight hosted green: Tests/Go still running, iOS
 queued when checked.
 
+## Shift Android route binder bridge (2027-01-02)
+
+The private opt-in native Android adapter now passes the exact original
+unconnected TCP descriptor, route generation, numeric endpoint bytes and
+port through a stable JNI callback into the existing BANE socket-binding
+gate. That gate duplicates only the descriptor, requires VpnService.protect
+AND Network.bindSocket on the selected network, verifies current eligibility
+around operations and closes only the duplicate. Callback rejects wrong
+generation/address/port and revoked owner. Any JNI exception or false result
+fails closed; no default-network fallback. No JNI registration call starts
+a connection, and no production VpnService/Flutter caller is enabled.
+
+Native route registry admits at most eight active slots, positive monotonic
+opaque handles (not native pointers), one active owner per generation;
+expiry prunes stale entries and revoke closes every acquired permit.
+Kotlin close invalidates callback admission before native revocation;
+unconfirmed native revoke is reported, gate closes even on failure. Actual
+platform host must close the binding on network loss or service teardown.
+
+ARM64 Android target cargo check with the opt-in feature and NDK 28 passed.
+Kotlin compiled, Java class descriptors verified (registerRoute
+(Lcom/blackoutkit/vpn/ShiftRouteBinding;J[BIJ)J, revokeRoute (J)Z,
+protectAndBind (IJ[BI)Z), and R8 keep rules included. Final full Android
+JVM 180 tests/30 suites, zero failures/errors/skips (7 new), AndroidTest
+Java compile, hash-pinned ktlint and strict Detekt clean. Initial Java25
+Gradle error resolved with existing JDK17; no dependency upgrades.
+Default Rust100/100, opt-in108/108, both Clippy all-targets -D warnings;
+four final registry tests pass. No APK/device installation, native shared
+library link execution or Android physical socket proof yet. Separate
+CI opt-in Android cross-check added for ARM64 and ARM32. Exact ff1e47a
+seven hosted checks green; iOS runner still queued at last check.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

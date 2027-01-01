@@ -58,3 +58,7 @@
 # Official WG/AWG JNI symbol names must survive shrinking.
 -keep class com.wireguard.android.backend.GoBackend { *; }
 -keep class org.amnezia.awg.GoBackend { *; }
+
+# Private default-off Shift JNI callback/registration ABI.
+-keep class com.blackoutkit.vpn.ShiftRouteBinding { public boolean protectAndBind(int,long,byte[],int); }
+-keep class com.blackoutkit.vpn.ShiftRouteNative { native <methods>; }

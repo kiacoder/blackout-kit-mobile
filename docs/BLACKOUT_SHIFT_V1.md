@@ -652,6 +652,53 @@ network binder and cancellation owner, real relay deployment authorization,
 UDP/IP and H3 runtime adapters, field performance/thermal and DNS/leak
 testing remain separate gates.
 
+## Private Android BANE/JNI socket-binding bridge (2027-01-02)
+
+The Android-only native module in feature shift-private-h2 implements
+SocketBinder with a JavaVM/global callback reference and borrowed TCP
+socket file descriptor. It verifies generation and literal endpoint against
+the enrolled scope, attaches a native worker safely, uses a bounded JNI
+local frame, invokes protectAndBind(int,long,byte[],int), and fails closed
+on Java exception or false. The Kotlin ShiftRouteBinding callback verifies
+its exact generation/address/port and current closure state and invokes
+the existing BaneAndroidSocketBinding/BaneSocketBindingGate on the chosen
+physical network. VpnService.protect AND Network.bindSocket must both
+succeed; only the duplicated descriptor is closed. No process-wide bind,
+fallback, DNS or connected-socket migration. The native original remains
+owned by Rust until refusal or protected connection scope.
+
+Registration creates only a scoped route authority and stable JNI callback;
+it performs no connection. At most eight active native slots, monotonic
+positive non-pointer handles (no wrap/reuse), active generation uniqueness,
+expired entries unavailable and pruned on registration. Acquire returns
+a clone of permit and exact binder; old handles no longer acquire after
+revoke, which closes the authority for all existing permit clones. No JNI
+callback is invoked while a registry lock is held. Kotlin marks closed
+before native revoke, requires idempotent native acknowledgement, closes
+the BANE gate even on failure, reports unconfirmed revoke, and protects
+against mutation of the enrolled address array. Missing opt-in JNI
+symbols return refusal. No service or Flutter user-facing route
+registration/dial is enabled in this checkpoint; host owner must close
+on physical network loss/service teardown. Actual host-to-device connection
+cancellation integration and physical socket evidence remain required.
+
+ARM64 opt-in source cross-check passed using installed Android NDK 28;
+it is not a linked shared library or device execution. Added opt-in
+cross-check in hosted Android CI for both ARM target ABIs. Android JVM
+seven new tests cover generation/endpoint/FD mismatch, exact duplicate
+operation, protection/bind/current refusal, close-during-bind, native
+registration refusal, revocation acknowledgement failure and invalid
+policy. Full Android JVM 180/180 across 30 XML suites, zero skips/errors/
+failures, AndroidTest Java compile and all hash-pinned Kotlin lint and
+strict Detekt pass. Existing JDK17 resolved initial Gradle Java25
+incompatibility, no library version changes. Classfile inspection verified
+the three exact JNI descriptors and R8 keep rules. Native registry four
+tests cover bound, duplicate generation, stale/foreign handles,
+revocation of acquired permits, expiry and counter exhaustion. Default
+Rust 100/100, opt-in 108/108, both Clippy all-targets -D warnings passed;
+registry expiry timing hardened and four final tests rerun. No device
+installation, external traffic, or production promotion.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

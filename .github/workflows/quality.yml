@@ -113,6 +113,8 @@ jobs:
             native/blackout-core/src/shift/capsule.rs \
             native/blackout-core/src/shift/resources.rs \
             native/blackout-core/src/shift/host.rs \
+            native/blackout-core/src/shift/route_registry.rs \
+            native/blackout-core/src/shift/android_host.rs \
             native/blackout-core/src/shift/h2_host.rs \
             native/blackout-core/src/shift/h2_host/tcp.rs \
             native/blackout-core/src/shift/h2_host/tests.rs \

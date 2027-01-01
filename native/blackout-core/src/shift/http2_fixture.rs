@@ -259,6 +259,7 @@ async fn fixed_body<const N: usize>(mut stream: h2::RecvStream) -> Result<[u8; N
 async fn relay_request(
     request: Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
+    supported: u16,
 ) -> Result<Negotiated> {
     if request.method() != Method::POST
         || request.uri().scheme_str() != Some("https")
@@ -285,7 +286,7 @@ async fn relay_request(
         false,
     )?;
     let mut relay = RelayControl::new(channel);
-    let (response, negotiated) = relay.accept(channel, &request, TCP_CONNECT | CONNECT_IP, 1400)?;
+    let (response, negotiated) = relay.accept(channel, &request, supported, 1400)?;
     let headers = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, BODY_TYPE)
@@ -322,7 +323,7 @@ where
     // still active so the GOAWAY/PING handshake runs before either side
     // drops its last completed stream.
     h2.graceful_shutdown();
-    let processing = relay_request(request, respond);
+    let processing = relay_request(request, respond, TCP_CONNECT | CONNECT_IP);
     tokio::pin!(processing);
     let negotiated = tokio::select! {
         biased;
@@ -620,3 +621,5 @@ async fn unsupported_required_feature_refused_over_real_h2() {
         Err(FixtureError::Control(ShiftError::Unsupported))
     ));
 }
+
+mod tcp_fixture;

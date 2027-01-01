@@ -280,6 +280,35 @@ No production HTTP/TLS adapter, CONNECT forwarding, QUIC/H3, deployed
 relay, VPN socket protection or site/ISP claim. The fixture is test-only,
 authorized loopback and in-memory, with no external traffic.
 
+## Shift first bounded authenticated TCP data path
+
+Android binder exact d8e226b CI eight of nine workflows passed. The ninth
+(unsigned iOS 53182723757) was marked failed after 15 minutes queued;
+its only job was cancelled before any step. GitHub's annotation states
+the hosted runner was not acquired and macOS ARM64 capacity is constrained.
+Retried failed jobs of that exact run; it is queued again, no payment,
+runner substitution, skipped build or false pass. The Shift commits remain
+local pending exact CI.
+
+The private Shift H2 data fixture now performs actual HTTP/2 CONNECT after
+mutually authenticated TLS 1.3/control negotiation on the same connection.
+A host-owned one-shot grant permits precisely one separately created
+ephemeral loopback echo socket and TCP capability; no arbitrary authority,
+DNS, bearer session IDs or general-purpose proxy. Concurrent forwarding,
+1024-byte chunks, 4096-byte initial H2 windows and explicit flow-control
+reservation/release, 64 KiB cap each direction, bounded teardown and
+half-close. The positive case transfers 65,536 exact bytes each direction.
+Premature CONNECT, wrong authority and missing negotiated capability make
+zero dials; 65,537-byte input fails closed with no more than 65,536 bytes
+forwarded. Repeated grant refusal/reuse tests included. Four focused TCP
+tests 40/40 over ten consecutive runs; full locked offline Rust 55/55,
+Clippy all-targets -D warnings and explicit rustfmt passed. No new Cargo
+dependency/lock changes. [Shift v1 model and fixture](docs/BLACKOUT_SHIFT_V1.md).
+
+This qualifies the real authenticated local TCP path only. No CONNECT-UDP,
+CONNECT-IP, QUIC/H3, Android application/TUN integration, actual protected
+route, real service access or device power/throughput qualification.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

@@ -155,6 +155,39 @@ versions; local OSV returned HTTP 403, so the mandatory hosted supply-chain
 checks still have to validate the exact graph before acceptance. This is
 not an independent complete security audit.
 
+## Bounded TCP CONNECT data-plane fixture checkpoint (2027-01-01)
+
+After the actual mTLS TLS 1.3/H2 control exchange, a second real standard
+HTTP/2 CONNECT stream on the same authenticated connection carries actual
+TCP traffic to an independently created ephemeral 127.0.0.1 echo server.
+The relay advertises TCP CONNECT only for this data fixture. A host-owned,
+one-shot CONNECT grant accepts only the exact literal loopback authority
+provided by the fixture, not any peer-chosen destination or DNS name.
+Wrong method, scheme/path, authority, ambiguous framing, missing control
+or capability and reuse of a refused/consumed grant cannot open a socket.
+No session identifier is treated as a bearer access token.
+
+The relay concurrently forwards both TCP directions, with 1024-byte chunks,
+4096-byte initial HTTP/2 windows, explicit send reservation, receive
+capacity release after TCP write, and a 64 KiB cap in each direction.
+It propagates EOF/half-close, uses bounded timeouts and retains the two
+protocol I/O owners until both drivers settle. The positive fixture verifies
+65,536 exact binary bytes sent and 65,536 echoed back, on the actual loopback
+socket, with clean H2/TLS teardown. Negative attempts before control,
+wrong authority and missing capability perform zero dials; the 65,537-byte
+input fails without forwarding more than 65,536 bytes to the echo.
+No public/general-purpose proxy or arbitrary destination, external traffic,
+Android integration, user credentials, or device settings are introduced.
+Four focused TCP fixture tests passed ten consecutive runs (40/40);
+the full Rust suite passed 55/55, Clippy and formatting checks passed.
+No additional dependency or lock change beyond the preceding H2 fixture.
+
+This is an actual bounded TCP data-path proof in a test-only authenticated
+loopback lab, not a VPN engine release, not a speed benchmark, and not evidence
+that any Iranian ISP or outside service is reachable. CONNECT-UDP/IP, H3,
+VPN/TUN/socket binding and DNS, relay authorization/lifetime, device
+power/thermal and resilience tests are still separate gates.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

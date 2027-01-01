@@ -1,7 +1,7 @@
 name: Code quality
 on:
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
   push:
     branches: [main, 'arena/**']
   workflow_dispatch:
@@ -70,6 +70,19 @@ jobs:
       - run: python -m pip install --require-hashes --no-deps -r tool/requirements-quality.txt
       - run: python -m ruff check tool
       - run: python -m compileall -q tool
+      - run: python tool/test_stage_shift_binding_probe.py
+
+  powershell:
+    name: Windows benchmark result validation
+    runs-on: windows-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - name: Validate benchmark markers and sample inventory
+        shell: powershell
+        run: .\tool\test_mihomo_probe_result_windows.ps1
 
   rust:
     name: Rust Clippy and regression tests
@@ -83,9 +96,13 @@ jobs:
         with:
           toolchain: '1.99.1'
           components: clippy, rustfmt
-      - run: cargo clippy --locked --all-targets
+      - run: cargo clippy --locked --all-targets -- -D warnings
         working-directory: native/blackout-core
       - run: cargo test --locked
+        working-directory: native/blackout-core
+      - run: cargo clippy --locked --all-targets --features shift-private-h2 -- -D warnings
+        working-directory: native/blackout-core
+      - run: cargo test --locked --features shift-private-h2
         working-directory: native/blackout-core
       - name: Check formatting of migrated native files
         run: |
@@ -93,6 +110,22 @@ jobs:
             native/blackout-core/src/ffi.rs \
             native/blackout-core/src/jni.rs \
             native/blackout-core/src/lib.rs \
+            native/blackout-core/src/shift.rs \
+            native/blackout-core/src/shift/capsule.rs \
+            native/blackout-core/src/shift/resources.rs \
+            native/blackout-core/src/shift/host.rs \
+            native/blackout-core/src/shift/route_registry.rs \
+            native/blackout-core/src/shift/android_host.rs \
+            native/blackout-core/src/shift/h2_host.rs \
+            native/blackout-core/src/shift/h2_host/tcp.rs \
+            native/blackout-core/src/shift/h2_host/tests.rs \
+            native/blackout-core/src/shift/http3_fixture.rs \
+            native/blackout-core/src/shift/http3_fixture/tcp_fixture.rs \
+            native/blackout-core/src/shift/tests.rs \
+            native/blackout-core/src/shift/http2_fixture.rs \
+            native/blackout-core/src/shift/http2_fixture/tcp_fixture.rs \
+            native/blackout-core/src/shift/http2_fixture/udp_fixture.rs \
+            native/blackout-core/src/shift/http2_fixture/ip_fixture.rs \
             native/blackout-core/src/netstack/device.rs \
             native/blackout-core/src/netstack/mod.rs \
             native/blackout-core/src/netstack/packet.rs \

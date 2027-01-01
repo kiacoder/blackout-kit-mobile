@@ -321,12 +321,22 @@ class SettingsController extends GetxController {
     }
   }
 
+  final Set<Future<void>> _pendingSaves = {};
+
+  /// Wait for outstanding saves before closing storage or exporting settings.
+  /// A caller must stop initiating changes before closing the box.
+  Future<void> drainPendingSaves() async {
+    while (_pendingSaves.isNotEmpty) {
+      await Future.wait(_pendingSaves.toList());
+    }
+  }
+
   /// Save all settings to Hive storage.
   ///
-  /// Values are captured into a snapshot BEFORE the first await. Writing each
-  /// Rx as it is read let a toggle landing mid-save publish an older value
-  /// over a newer one, so the stored settings quietly disagreed with the UI.
-  Future<void> saveSettings() async {
+  /// Capture all values before the first await and submit them as one batch.
+  /// This preserves submission order and avoids interleaving related fields
+  /// such as a DNS provider and its addresses. It is not a power-loss guarantee.
+  Future<void> saveSettings() {
     final snapshot = {
       'autoConnect': autoConnect.value,
       'killSwitchEnabled': killSwitchEnabled.value,
@@ -365,13 +375,17 @@ class SettingsController extends GetxController {
       'fluxFailureThreshold': fluxFailureThreshold.value,
       'fluxHysteresisMs': fluxHysteresisMs.value,
     };
+    final write = _writeSnapshot(snapshot);
+    _pendingSaves.add(write);
+    return write.whenComplete(() => _pendingSaves.remove(write));
+  }
+
+  Future<void> _writeSnapshot(Map<String, dynamic> snapshot) async {
     try {
-      // If init failed entirely this raises LateInitializationError, which
-      // the catch below turns into a log line - settings simply do not save.
-      // Every value comes from the snapshot taken above.
-      for (final entry in snapshot.entries) {
-        await _settingsBox.put(entry.key, entry.value);
-      }
+      // Submit the entire snapshot in one Hive transaction. Per-key awaits
+      // allowed overlapping saves to interleave and multiplied disk writes.
+      // Hive 2.2.3 serializes backend writes in submission order.
+      await _settingsBox.putAll(snapshot);
 
       _log.i('Settings saved to storage');
     } catch (_) {

@@ -9,6 +9,11 @@ on:
     # suite + Android cross-build on every release tag.
     tags:
       - 'v*'
+  pull_request:
+    branches: [main, develop, 'docs/release-catalog-refresh']
+    paths:
+      - 'native/blackout-core/**'
+      - '.github/workflows/rust-android-check.yml'
   workflow_dispatch:
 
 permissions:
@@ -39,3 +44,7 @@ jobs:
       - name: Build Android Rust libraries
         working-directory: native/blackout-core
         run: cargo ndk -t arm64-v8a -t armeabi-v7a build --release --locked
+
+      - name: Cross-check default-off Shift Android binding and probe ABI
+        working-directory: native/blackout-core
+        run: cargo ndk -t arm64-v8a -t armeabi-v7a check --locked --features shift-private-probe

@@ -46,6 +46,8 @@ pub struct TcpFlow {
     pub up_rx: Option<mpsc::Receiver<UpstreamMsg>>,
     /// Netstack → upstream channel end (netstack sends through it).
     pub up_tx: Option<mpsc::Sender<UpstreamMsg>>,
+    /// Abort a stalled pump when its flow is retired.
+    pub pump: Option<tokio::task::AbortHandle>,
     /// Upstream data waiting for room in the smoltcp tx buffer.
     pub pending_to_socket: VecDeque<Vec<u8>>,
     /// App data waiting for room in the upstream channel.
@@ -68,6 +70,7 @@ impl TcpFlow {
             connecting: false,
             up_rx: None,
             up_tx: None,
+            pump: None,
             pending_to_socket: VecDeque::new(),
             pending_to_upstream: VecDeque::new(),
             dead: false,
@@ -87,6 +90,14 @@ impl TcpFlow {
     }
 }
 
+impl Drop for TcpFlow {
+    fn drop(&mut self) {
+        if let Some(pump) = self.pump.take() {
+            pump.abort();
+        }
+    }
+}
+
 /// A UDP flow: one real datagram socket per app-side 4-tuple.
 pub struct UdpFlow {
     pub socket: tokio::net::UdpSocket,
@@ -99,12 +110,13 @@ pub struct UdpFlow {
 /// core through two channels. On EOF in either direction it propagates a
 /// graceful close (shutdown → FIN) instead of tearing the connection down.
 pub(super) fn spawn_upstream_pump(
+    tasks: &mut tokio::task::JoinSet<()>,
     outbound: TcpOutbound,
     dst: SocketAddr,
     to_netstack: mpsc::Sender<UpstreamMsg>,
     mut from_netstack: mpsc::Receiver<UpstreamMsg>,
-) {
-    tokio::spawn(async move {
+) -> tokio::task::AbortHandle {
+    tasks.spawn(async move {
         // Bound connection establishment, including the proxy handshake.
         // Dropping the flow receiver also cancels an in-flight dial.
         let stream = match tokio::select! {
@@ -167,7 +179,7 @@ pub(super) fn spawn_upstream_pump(
             }
         }
         tracing::debug!("upstream pump finished");
-    });
+    })
 }
 
 /// Bound any asynchronous dial without exposing endpoint or peer data.

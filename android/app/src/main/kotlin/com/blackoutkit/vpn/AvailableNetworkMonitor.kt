@@ -11,6 +11,8 @@ import android.util.Log
 @SuppressLint("MissingPermission")
 internal class AvailableNetworkMonitor(
     private val manager: ConnectivityManager,
+    private val networkLost: (Network) -> Unit = {},
+    private val networkChanged: (Network, NetworkCapabilities) -> Unit = { _, _ -> },
 ) {
     private val registry = AvailableNetworkRegistry<Network>()
     private val callback =
@@ -19,8 +21,16 @@ internal class AvailableNetworkMonitor(
                 registry.available(network)
             }
 
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                if (!closed) networkChanged(network, networkCapabilities)
+            }
+
             override fun onLost(network: Network) {
                 registry.lost(network)
+                if (!closed) networkLost(network)
             }
         }
     private var registered = false
@@ -61,6 +71,27 @@ internal class AvailableNetworkMonitor(
             }
         } else {
             observed
+        }
+    }
+
+    /** Passive physical-network membership, never the VPN's own network.
+     * Null means observation is unavailable, not that all networks disappeared.
+     */
+    @Synchronized
+    fun underlyingSnapshot(): Set<Long>? {
+        if (closed || !registered) return null
+        return try {
+            registry
+                .snapshot()
+                .filter { network ->
+                    manager.getNetworkCapabilities(network)?.let {
+                        it.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+                            it.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                    } == true
+                }.map { it.networkHandle }
+                .toSet()
+        } catch (_: SecurityException) {
+            null
         }
     }
 

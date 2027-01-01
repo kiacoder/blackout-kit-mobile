@@ -342,3 +342,9 @@ initialization followed by successful recovery. Strict Dart analysis and
 all 24 focused vault tests passed. No change to CBC, key encoding, storage
 generation names or the shipping secure-storage dependency. Authenticated
 encryption and physical upgrade tests remain separate acceptance gates.
+
+## v1.20.0 Phase 1 — credential and diagnostic privacy (2026-12-02)
+
+- Removed imported profile display names from the native-session restoration log. Diagnostic action names now use a fixed allowlist; unrecognized names and their supplied fields are withheld. Existing aggregate field filtering remains unchanged. Synthetic log-export regression verifies that unknown action names cannot inject arbitrary text or counters.
+- OpenVPN saved login buffers are cleared in a finally block around the credential prompt. Remembered username/password validation and immutable login capture occur before the asynchronous storage mutation queue; later caller-buffer clearing cannot invalidate the captured login. Key-password admission remains part of runtime authentication; private-key passwords are not stored in remembered login records. This is best-effort buffer clearing, not guaranteed erasure of Dart strings, platform-channel copies or memory.
+- Focused credential, controller, diagnostic privacy and isolated AEAD prototype tests 57/57 passed. Static analysis of six changed files found no issues. Full Flutter suite 672/672 passed with zero settings-save errors. No native code, dependency, production cipher, key slot, storage format or minimum SDK changes. No fresh APK or MobSF scan; published 55/100 baseline and CBC/API24 findings remain open. No independent audit or device acceptance claimed.

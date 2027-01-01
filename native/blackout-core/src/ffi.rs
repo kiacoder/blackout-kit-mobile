@@ -98,8 +98,8 @@ pub unsafe extern "C" fn blackout_start(tun_fd: i32, config_json: *const c_char)
 
     let parsed_config: EngineConfig = match serde_json::from_str(config_str) {
         Ok(c) => c,
-        Err(e) => {
-            set_last_error(&format!("Failed to parse JSON config: {e}"));
+        Err(_) => {
+            set_last_error("Failed to parse JSON config");
             return BLACKOUT_ERR_CONFIG_PARSE;
         }
     };
@@ -110,8 +110,12 @@ pub unsafe extern "C" fn blackout_start(tun_fd: i32, config_json: *const c_char)
     };
 
     if let Some(ref engine) = *engine_lock {
-        if engine.is_running() {
-            set_last_error("Engine is already active");
+        let worker_pending = match engine.worker.lock() {
+            Ok(worker) => worker.as_ref().is_some_and(|task| !task.is_finished()),
+            Err(_) => return BLACKOUT_ERR_INTERNAL,
+        };
+        if engine.is_running() || worker_pending {
+            set_last_error("Engine is active or shutdown is still pending");
             return BLACKOUT_ERR_ALREADY_RUNNING;
         }
     }
@@ -130,25 +134,37 @@ pub unsafe extern "C" fn blackout_start(tun_fd: i32, config_json: *const c_char)
         }
     };
 
+    let tun_device = {
+        let _entered = runtime.enter();
+        match crate::netstack::TunDevice::new(tun_fd) {
+            Ok(device) => device,
+            Err(_) => {
+                set_last_error("Cannot acquire nonblocking TUN descriptor");
+                return BLACKOUT_ERR_NETSTACK;
+            }
+        }
+    };
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let engine = Arc::new(BlackoutEngine {
         is_running: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         stats: Arc::new(EngineStats::default()),
         shutdown_tx: Arc::new(Mutex::new(Some(shutdown_tx))),
+        worker: Mutex::new(None),
     });
 
     let session = EngineSession::new(
-        tun_fd,
+        tun_device,
         parsed_config,
         engine.stats.clone(),
         engine.is_running.clone(),
     );
 
     // Spawn on the runtime handle so this succeeds only after runtime init.
-    runtime.spawn(async move {
+    let worker = runtime.spawn(async move {
         session.run(shutdown_rx).await;
     });
-
+    // The engine has not yet been published: this mutex cannot be poisoned.
+    *engine.worker.lock().expect("new worker slot") = Some(worker);
     *engine_lock = Some(engine);
     tracing::info!(tun_fd, "Blackout native core started successfully");
     BLACKOUT_OK
@@ -172,7 +188,24 @@ pub extern "C" fn blackout_stop() -> i32 {
         if let Some(tx) = guard.take() {
             let _ = tx.send(());
         }
-        tracing::info!("Blackout native core stop signal triggered");
+        drop(guard);
+        // Keep ownership until the session future has actually dropped its
+        // TUN resources. A timed-out stop is not permission to start again.
+        let worker = match engine.worker.lock() {
+            Ok(worker) => worker,
+            Err(_) => return BLACKOUT_ERR_INTERNAL,
+        };
+        if let Some(task) = worker.as_ref() {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            while !task.is_finished() {
+                if std::time::Instant::now() >= deadline {
+                    set_last_error("Engine shutdown still pending");
+                    return BLACKOUT_ERR_INTERNAL;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        tracing::info!("Blackout native core session stopped");
     }
     engine_lock.take();
 
@@ -279,6 +312,87 @@ mod tests {
         assert!(!engine.is_running());
         assert!(!blackout_is_running());
         assert_eq!(blackout_stop(), BLACKOUT_OK);
+    }
+
+    #[test]
+    fn stop_waits_for_session_future_to_release_resources() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let engine = Arc::new(BlackoutEngine::new());
+        engine.is_running.store(true, Ordering::SeqCst);
+        *engine.shutdown_tx.lock().unwrap() = Some(tx);
+        let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = done.clone();
+        let task = runtime.spawn(async move {
+            let _ = rx.await;
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            flag.store(true, Ordering::SeqCst);
+        });
+        *engine.worker.lock().unwrap() = Some(task);
+        *ENGINE.lock().unwrap() = Some(engine);
+        assert_eq!(blackout_stop(), BLACKOUT_OK);
+        assert!(done.load(Ordering::SeqCst));
+        assert!(ENGINE.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn unfinished_worker_blocks_replacement_even_when_running_flag_is_false() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let engine = Arc::new(BlackoutEngine::new());
+        *engine.shutdown_tx.lock().unwrap() = Some(tx);
+        *engine.worker.lock().unwrap() = Some(runtime.spawn(async move {
+            let _ = rx.await;
+        }));
+        *ENGINE.lock().unwrap() = Some(engine);
+        let config = CString::new(r#"{"outbound":{"protocol":"vless","server":"fixture.invalid","server_port":443,"uuid":"11111111-1111-1111-1111-111111111111","security":"none"}}"#).unwrap();
+        // Nonnegative dummy descriptor is never touched: the pending worker
+        // must cause admission to refuse before descriptor acquisition.
+        assert_eq!(
+            unsafe { blackout_start(42, config.as_ptr()) },
+            BLACKOUT_ERR_ALREADY_RUNNING
+        );
+        assert_eq!(blackout_stop(), BLACKOUT_OK);
+        assert!(ENGINE.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn timed_out_stop_retains_session_until_worker_exits() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let engine = Arc::new(BlackoutEngine::new());
+        engine.is_running.store(true, Ordering::SeqCst);
+        *engine.shutdown_tx.lock().unwrap() = Some(shutdown_tx);
+        *engine.worker.lock().unwrap() = Some(runtime.spawn(async move {
+            let _ = shutdown_rx.await;
+            let _ = release_rx.await;
+        }));
+        *ENGINE.lock().unwrap() = Some(engine.clone());
+        assert_eq!(blackout_stop(), BLACKOUT_ERR_INTERNAL);
+        assert!(Arc::ptr_eq(
+            ENGINE.lock().unwrap().as_ref().unwrap(),
+            &engine
+        ));
+        assert!(!blackout_is_running());
+        release_tx.send(()).unwrap();
+        assert_eq!(blackout_stop(), BLACKOUT_OK);
+        assert!(ENGINE.lock().unwrap().is_none());
     }
 
     #[test]

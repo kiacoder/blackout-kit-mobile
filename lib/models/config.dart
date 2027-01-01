@@ -7,6 +7,7 @@ import 'dart:convert';
 import 'dart:io' show InternetAddress;
 import 'package:crypto/crypto.dart';
 import 'package:yaml/yaml.dart';
+import 'openvpn_profile.dart';
 
 /// Canonical RFC 4122 UUID shape: 8-4-4-4-12 hex digits.
 ///
@@ -38,6 +39,7 @@ abstract class Config {
   String get displayName;
   String get address;
   int get port;
+  /// Immutable identity of a configuration; edits create a new Config.
   String get rawUri;
 
   /// Connection lifecycle (to be implemented by VPN service)
@@ -52,7 +54,11 @@ abstract class Config {
   /// is all the digest sees. Persian/Arabic names (ی vs ي, ک vs ك) that share
   /// a low byte produced identical hashes, and saveConfig() then treated the
   /// second config as a duplicate and silently dropped it.
-  String getHash() => sha256.convert(utf8.encode(rawUri)).toString();
+  // All supported profiles store rawUri in a final field. Reuse its digest
+  // across filtering, sorting, test-result lookups and repeated UI builds.
+  late final String _identityHash = sha256.convert(utf8.encode(rawUri)).toString();
+
+  String getHash() => _identityHash;
 
   /// Validate config before connection
   bool validate() => address.isNotEmpty && port > 0 && port < 65536;
@@ -462,7 +468,7 @@ class OpenVpnConfig extends Config {
 
   @override
   Future<bool> connect() async {
-    return true;
+    return false; // Importing a profile is not a running VPN.
   }
 
   @override
@@ -475,42 +481,19 @@ class OpenVpnConfig extends Config {
 
   @override
   bool validate() {
-    return configContent.isNotEmpty && address.isNotEmpty;
+    return OpenVpnProfile.parse(configContent) != null && super.validate();
   }
 
   static OpenVpnConfig? fromUri(String content, {String? customName}) {
-    try {
-      String remoteHost = '127.0.0.1';
-      int remotePort = 1194;
-
-      final lines = content.split('\n');
-      var foundRemote = false;
-      for (final line in lines) {
-        final trimmed = line.trim();
-        if (trimmed.startsWith('remote ')) {
-          final parts = trimmed.split(RegExp(r'\s+'));
-          if (parts.length >= 2) {
-            remoteHost = parts[1];
-            foundRemote = true;
-          }
-          if (parts.length >= 3) remotePort = int.tryParse(parts[2]) ?? 1194;
-          break;
-        }
-      }
-      // A profile without a remote cannot connect to anything. Defaulting to
-      // 127.0.0.1 produced a "valid" config that silently dialled the phone.
-      if (!foundRemote) return null;
-
-      return OpenVpnConfig(
-        name: customName ?? 'OpenVPN ($remoteHost:$remotePort)',
-        rawUri: content,
-        configContent: content,
-        address: remoteHost,
-        port: remotePort,
-      );
-    } catch (e) {
-      return null;
-    }
+    final profile = OpenVpnProfile.parse(content);
+    if (profile == null) return null;
+    return OpenVpnConfig(
+      name: customName ?? 'OpenVPN (${profile.host}:${profile.port})',
+      rawUri: content,
+      configContent: content,
+      address: profile.host,
+      port: profile.port,
+    );
   }
 }
 
@@ -2202,21 +2185,60 @@ class MihomoConfig extends Config {
         if (++nodes > 20000) throw const FormatException('Document expansion limit');
         if (depth > 32) throw const FormatException('Document nesting limit');
         if (value is Map) {
-          return value.map((k, v) {
-          if (k is! String) throw const FormatException('String keys required');
-          return MapEntry(k, plain(v, depth + 1));
-        });
+          return Map<String, dynamic>.unmodifiable(value.map((k, v) {
+            if (k is! String) throw const FormatException('String keys required');
+            return MapEntry(k, plain(v, depth + 1));
+          }));
         }
-        if (value is List) return value.map((v) => plain(v, depth + 1)).toList();
-        if (value == null || value is String || value is num || value is bool) return value;
+        if (value is List) {
+          return List<dynamic>.unmodifiable(value.map((v) => plain(v, depth + 1)));
+        }
+        if (value == null || value is String || value is bool) return value;
+        if (value is num && value.isFinite) return value;
         throw const FormatException('Invalid document value');
       }
       // YAML is also a JSON superset; use one duplicate-key-aware parser.
       final value = plain(loadYaml(text), 0);
       if (value is! Map || (value['proxies'] is! List && value['proxy-providers'] is! Map)) return null;
-      return MihomoConfig._(text, customName ?? 'Mihomo profile', Map<String, dynamic>.from(value));
+      return MihomoConfig._(text, customName ?? 'Mihomo profile', Map<String, dynamic>.unmodifiable(value));
     } catch (_) {
       return null; // Never echo credentials from parser exceptions.
+    }
+  }
+
+  // Syntax admission only. Redirect handling, DNS resolution and TLS remain
+  // native-engine responsibilities; this is not an SSRF or reachability check.
+  static bool _validProviderUrl(Object? raw) {
+    if (raw is! String || raw.isEmpty ||
+        raw.codeUnits.any((c) => c <= 32 || c == 127 || c == 92)) {
+      return false;
+    }
+    final uri = Uri.tryParse(raw);
+    return uri != null && uri.scheme == 'https' && uri.hasAuthority &&
+        uri.host.isNotEmpty && !uri.authority.contains('@') &&
+        !uri.hasFragment && uri.port >= 1 && uri.port <= 65535;
+  }
+
+  /// Validate container shapes without interpreting the native rule grammar.
+  /// Reference resolution, group cycles and rule semantics belong to Mihomo.
+  static void _validateRoutingShape(Map<String, dynamic> data) {
+    for (final key in ['proxies', 'proxy-groups']) {
+      if (!data.containsKey(key)) continue;
+      final entries = data[key];
+      if (entries is! List || entries.any((entry) => entry is! Map)) {
+        throw ArgumentError('Proxy and group inventories must be lists of mappings.');
+      }
+    }
+    bool ruleList(Object? value) =>
+        value is List && value.every((rule) => rule is String && rule.trim().isNotEmpty);
+    if (data.containsKey('rules') && !ruleList(data['rules'])) {
+      throw ArgumentError('Routing rules must be nonempty strings in a list.');
+    }
+    if (data.containsKey('sub-rules')) {
+      final rules = data['sub-rules'];
+      if (rules is! Map || rules.values.any((value) => !ruleList(value))) {
+        throw ArgumentError('Sub-rules must map names to lists of rule strings.');
+      }
     }
   }
 
@@ -2225,19 +2247,25 @@ class MihomoConfig extends Config {
   String buildRuntimeJson({int socksPort = 10808}) {
     if (socksPort < 1 || socksPort > 65535) throw ArgumentError('Invalid SOCKS port');
     final data = Map<String, dynamic>.from(jsonDecode(jsonEncode(document)) as Map);
+    _validateRoutingShape(data);
     if (data['listeners'] != null || data['script'] != null || data['tunnels'] != null) {
       throw ArgumentError('Custom listeners, tunnels and scripts are not supported by the Android bridge.');
     }
     for (final key in ['proxy-providers', 'rule-providers']) {
       final providers = data[key];
-      if (providers is! Map) continue;
+      if (!data.containsKey(key)) continue;
+      if (providers is! Map) {
+        throw ArgumentError('Provider inventory must be a mapping.');
+      }
       for (final entry in providers.entries) {
         final value = entry.value;
         if (value is! Map || value['type'] != 'http' ||
-            Uri.tryParse(value['url']?.toString() ?? '')?.scheme != 'https') {
-          throw ArgumentError('Only HTTPS providers are supported; local file providers are refused.');
+            !_validProviderUrl(value['url'])) {
+          throw ArgumentError('Only absolute HTTPS provider URLs without user information or fragments are supported.');
         }
-        final identity = sha256.convert(utf8.encode('$key:${entry.key}:${value['url']}'));
+        // Encode the tuple unambiguously; provider names and URLs can contain
+        // delimiters. Never place either raw value in a filesystem path.
+        final identity = sha256.convert(utf8.encode(jsonEncode([key, entry.key, value['url']])));
         value['path'] = 'providers/$identity.yaml';
       }
     }
@@ -2253,6 +2281,9 @@ class MihomoConfig extends Config {
       'authentication': <String>[], 'log-level': 'warning',
     });
     final dns = data['dns'];
+    if (data.containsKey('dns') && dns is! Map) {
+      throw ArgumentError('DNS configuration must be a mapping.');
+    }
     if (dns is Map) {
       dns.remove('listen'); // No extra listening socket outside the VPN owner.
       if (dns['enhanced-mode'] == 'fake-ip') {

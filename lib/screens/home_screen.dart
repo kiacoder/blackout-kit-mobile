@@ -37,7 +37,9 @@ class _HomeScreenState extends State<HomeScreen> {
     _settingsController = Get.find<SettingsController>();
 
     // Do NOT fetch and probe the whole library on every launch.
-    _initializeApp();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _initializeApp();
+    });
   }
 
   /// First-run setup only.
@@ -50,8 +52,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// empty; probing is something the user asks for (Scan) or that happens
   /// when they connect.
   Future<void> _initializeApp() async {
-    if (_configController.allConfigs.isNotEmpty) return;
-    await _configController.fetchFromAllSources();
+    await _configController.refreshEmptyLibraryOnce();
   }
 
   Future<void> _handleConnectSpecific(Config config) async {
@@ -63,7 +64,9 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _handleConnectDisconnect() async {
-    if (_connectionController.isConnected) {
+    if (_connectionController.isConnected || _connectionController.nativeRecovering.value ||
+        _connectionController.nativeTunnelHeld.value ||
+        _connectionController.nativeCleanupPending.value) {
       await _connectionController.disconnect();
       return;
     }
@@ -558,6 +561,9 @@ class _HomeScreenState extends State<HomeScreen> {
   Widget _buildConnectButton() {
     return Obx(() {
       final isConnected = _connectionController.isConnected;
+      final isRecovering = _connectionController.nativeRecovering.value;
+      final isHeld = _connectionController.nativeTunnelHeld.value;
+      final needsRelease = isHeld || _connectionController.nativeCleanupPending.value;
       final isConnecting =
           _connectionController.state.value == ConnectionState.connecting;
       // During a scan the button is live again, as a Cancel action.
@@ -567,7 +573,7 @@ class _HomeScreenState extends State<HomeScreen> {
 
       return Center(
         child: GestureDetector(
-          onTap: isConnecting ? null : _handleConnectDisconnect,
+          onTap: isConnecting && !isRecovering ? null : _handleConnectDisconnect,
           child: Container(
             width: 160,
             height: 160,
@@ -592,7 +598,7 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Material(
               color: Colors.transparent,
               child: InkWell(
-                onTap: isConnecting ? null : _handleConnectDisconnect,
+                onTap: isConnecting && !isRecovering ? null : _handleConnectDisconnect,
                 customBorder: const CircleBorder(),
                 child: Center(
                   child: Column(
@@ -609,14 +615,14 @@ class _HomeScreenState extends State<HomeScreen> {
                         )
                       else
                         Icon(
-                          isConnected ? Icons.vpn_lock : Icons.lock_open,
+                          isConnected || isHeld ? Icons.vpn_lock : Icons.lock_open,
                           size: 56,
                           color: Colors.white,
                         ),
                       const SizedBox(height: 8),
                       Text(
                         // During a scan the same button stops it, so say so.
-                        (isScanning
+                        (needsRelease ? 'disconnect' : (isScanning || isRecovering)
                                 ? 'cancel'
                                 : (isConnected ? 'connected' : 'connect'))
                             .tr

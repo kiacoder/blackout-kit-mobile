@@ -89,3 +89,22 @@ class StorageMigrationExperimentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Mixed application toolchain"):
                 app_toolchain(root)
             self.assertIn('version "7.4.2"', settings.read_text())
+
+    def test_promoted_wrapper_pins_are_recognized_without_modification(self):
+        repository = Path(__file__).resolve().parents[2]
+        names = ("android/settings.gradle", "android/app/build.gradle",
+                 "android/gradle/wrapper/gradle-wrapper.properties")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            original = {name: (repository / name).read_bytes() for name in names}
+            for name, value in original.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(value)
+            app_toolchain(root)
+            self.assertEqual(original, {name: (root / name).read_bytes() for name in names})
+            wrapper = root / names[-1]
+            wrapper.write_text(wrapper.read_text().replace("a74b0d619ee5e00f660528209c00d653b176ff2bdd98f449573c5817c74cb8ff", "0" * 64),
+                               encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Unexpected application toolchain"):
+                app_toolchain(root)

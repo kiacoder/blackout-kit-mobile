@@ -47,6 +47,22 @@ def versionParts = pubspecVersion.tokenize('+')
 def flutterVersionName = versionParts[0]
 def flutterVersionCode = versionParts.size() > 1 ? versionParts[1] : '1'
 
+// Isolated ARM64 debug JNI probe, never a distribution build. The separate
+// library name avoids replacing the existing app Rust library.
+def shiftBindingProbe = project.findProperty("enableShiftBindingProbe") == "true"
+if (shiftBindingProbe && (
+        project.findProperty("target-platform") != "android-arm64" ||
+        gradle.startParameter.taskNames.isEmpty() ||
+        !gradle.startParameter.taskNames.every { it.tokenize(":").last() in
+                ["assembleDebug", "assembleDebugAndroidTest", "compileDebugAndroidTestKotlin"] } ||
+        ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels",
+         "enableMihomo", "enableMihomoEmulator", "enableMihomoDirectTun",
+         "enableMihomoHookTrace", "enableMihomoReadyAfterConfig",
+         "enableOpenVpnCandidate", "enableOpenVpnEmulator", "enableDualEngineTest",
+         "enableUiPerformanceLab"].any { project.findProperty(it) == "true" })) {
+    throw new GradleException("Shift binding probe requires isolated ARM64 debug tasks")
+}
+
 android {
     // Builds libfdlauncher.so, the fork+dup2+exec helper that can pass the
     // VPN's TUN file descriptor to a subprocess (Java's ProcessBuilder
@@ -79,11 +95,23 @@ android {
 
     defaultConfig {
         applicationId "com.blackoutkit.vpn"
-        if (project.findProperty("enableProcessGuardExperiment") == "true") {
+        if (shiftBindingProbe) {
+            testInstrumentationRunner "com.blackoutkit.vpn.ShiftBindingAcceptance"
+        } else if (project.findProperty("enableProcessGuardExperiment") == "true") {
             testInstrumentationRunner "com.blackoutkit.vpn.ProcessGuardAcceptance"
+        } else if (project.findProperty("enableMihomoEmulator") == "true") {
+            testInstrumentationRunner "com.blackoutkit.vpn.MihomoEmulatorAcceptance"
+        } else if (project.findProperty("enableOpenVpnCandidate") == "true") {
+            testInstrumentationRunner "com.blackoutkit.vpn.OpenVpnCandidateAcceptance"
         }
+        buildConfigField "boolean", "ENABLE_EXPERIMENTAL_OPENVPN",
+                (project.findProperty("enableOpenVpnCandidate") == "true").toString()
         // Opt-in development adapter, NOT a shipped/verified engine. No binary
         // is downloaded at runtime. Supply reviewed GPL-compliant artifacts.
+        buildConfigField "boolean", "ENABLE_MIHOMO_HOOK_TRACE",
+                (project.findProperty("enableMihomoHookTrace") == "true").toString()
+        buildConfigField "boolean", "ENABLE_MIHOMO_DIRECT_TUN",
+                (project.findProperty("enableMihomoDirectTun") == "true").toString()
         buildConfigField "boolean", "ENABLE_EXPERIMENTAL_MIHOMO",
                 (project.findProperty("enableMihomo") == "true").toString()
         // Private integration only: disabled until Android acceptance tests pass.
@@ -130,6 +158,28 @@ android {
         }
     }
 
+    if (shiftBindingProbe) {
+        def probeDir = rootProject.file("../.cache/shift-binding-probe-jni")
+        def probeLibrary = new File(probeDir, "arm64-v8a/libblackout_shift_probe.so")
+        def probeManifest = new File(probeDir, "SHIFT_PROBE_PROVENANCE.json")
+        if (!probeLibrary.isFile() || !probeManifest.isFile()) {
+            throw new GradleException("Missing isolated staged Shift binding-probe library/provenance")
+        }
+        def provenance = new groovy.json.JsonSlurper().parse(probeManifest)
+        def digest = java.security.MessageDigest.getInstance("SHA-256")
+        probeLibrary.withInputStream { stream ->
+            byte[] buffer = new byte[65536]
+            int count
+            while ((count = stream.read(buffer)) > 0) {
+                digest.update(buffer, 0, count)
+            }
+        }
+        if (provenance.feature != "shift-private-probe" || provenance.abi != "arm64-v8a" ||
+                provenance.bytes != probeLibrary.length() || provenance.sha256 != digest.digest().encodeHex().toString()) {
+            throw new GradleException("Shift binding-probe staged provenance/hash mismatch")
+        }
+        sourceSets.debug.jniLibs.srcDir probeDir
+    }
     // Development artifacts live outside tracked jniLibs and only enter debug.
     if (project.findProperty("enableNativeTunnels") == "true") {
         def nativeDir = rootProject.file("../.cache/native-tunnel-jni")
@@ -145,7 +195,119 @@ android {
         }
         sourceSets.debug.jniLibs.srcDir nativeDir
     }
+    def uiPerformanceLab = project.findProperty("enableUiPerformanceLab") == "true"
+    if (uiPerformanceLab && (
+            project.findProperty("target-platform") != "android-x64" ||
+            gradle.startParameter.taskNames.isEmpty() ||
+            !gradle.startParameter.taskNames.every { it.tokenize(":").last() == "assembleProfile" } ||
+            ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels",
+             "enableMihomo", "enableMihomoEmulator", "enableMihomoDirectTun",
+             "enableMihomoHookTrace", "enableMihomoReadyAfterConfig",
+             "enableOpenVpnCandidate", "enableOpenVpnEmulator", "enableDualEngineTest"].any {
+                project.findProperty(it) == "true"
+            } ||
+            !(project.findProperty("target")?.toString()?.replace('\\', '/')?.endsWith(
+                "/integration_test/library_frame_performance_test.dart") ||
+                project.findProperty("target") == "integration_test/library_frame_performance_test.dart"))) {
+        throw new GradleException("UI performance lab requires isolated x86-64 profile target")
+    }
+    def mihomoEmulator = project.findProperty("enableMihomoEmulator") == "true"
+    def directMihomo = project.findProperty("enableMihomoDirectTun") == "true"
+    def directArmCandidate = directMihomo && !mihomoEmulator
+    def hookTrace = project.findProperty("enableMihomoHookTrace") == "true"
+    def readyAfterConfig = project.findProperty("enableMihomoReadyAfterConfig") == "true"
+    if (readyAfterConfig && (!directMihomo || !mihomoEmulator ||
+            project.findProperty("enableMihomo") != "true" ||
+            gradle.startParameter.taskNames.isEmpty())) {
+        throw new GradleException("Readiness candidate requires isolated direct Mihomo emulator debug tasks")
+    }
+
+    if (hookTrace && (!directMihomo || !mihomoEmulator ||
+            project.findProperty("enableMihomo") != "true" ||
+            gradle.startParameter.taskNames.isEmpty())) {
+        throw new GradleException("Hook trace requires isolated direct Mihomo emulator debug tasks")
+    }
+
+    if (directMihomo && (project.findProperty("enableMihomo") != "true" ||
+            (directArmCandidate && project.findProperty("enableDualEngineTest") != "true"))) {
+        throw new GradleException("Direct Mihomo requires an isolated emulator or dual ARM candidate")
+    }
+    if (mihomoEmulator && (project.findProperty("enableMihomo") != "true" ||
+            project.findProperty("enableOpenVpnCandidate") == "true" ||
+            project.findProperty("target-platform") != "android-x64" ||
+            ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels"].any {
+                project.findProperty(it) == "true"
+            } ||
+            !gradle.startParameter.taskNames.every { it.tokenize(":").last() in ["assembleDebug", "assembleDebugAndroidTest", "testDebugUnitTest"] })) {
+        throw new GradleException("Mihomo emulator requires isolated x86-64 debug tasks")
+    }
+    if (project.findProperty("enableMihomo") == "true") {
+        def mihomoDir = rootProject.file(readyAfterConfig ?
+                (hookTrace ? "../.cache/mihomo-hook-ready-emulator-jni" : "../.cache/mihomo-ready-emulator-jni") :
+                (hookTrace ? "../.cache/mihomo-hook-trace-emulator-jni" :
+                (directArmCandidate ? "../.cache/mihomo-direct-arm-build" :
+                (directMihomo ? "../.cache/mihomo-direct-emulator-jni" :
+                (mihomoEmulator ? "../.cache/mihomo-emulator-jni" : "../.cache/mihomo-jni")))))
+        if (readyAfterConfig && !hookTrace && !new File(mihomoDir, "READY_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing reviewed emulator readiness provenance")
+        }
+        if (hookTrace && !new File(mihomoDir, "HOOK_TRACE_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing reviewed emulator hook-trace provenance")
+        }
+        if (directArmCandidate && !new File(mihomoDir, "DIRECT_BUILD_PROVENANCE.json").isFile()) {
+            throw new GradleException("Missing direct ARM candidate provenance")
+        }
+        (mihomoEmulator ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]).each { abi ->
+            (mihomoEmulator ? ["libmihomo.so", "libtun2socks.so"] : ["libmihomo.so"]).each { lib ->
+                if (!new File(mihomoDir, "${abi}/${lib}").isFile()) {
+                    throw new GradleException("Missing reviewed Mihomo candidate for " + abi + "/" + lib)
+                }
+            }
+        }
+        sourceSets.debug.jniLibs.srcDir mihomoDir
+    }
+    if (project.findProperty("enableOpenVpnEmulator") == "true") {
+        if (project.findProperty("enableOpenVpnCandidate") != "true" ||
+                project.findProperty("target-platform") != "android-x64" ||
+                !gradle.startParameter.taskNames.every { it.tokenize(":").last() in ["assembleDebug", "assembleDebugAndroidTest", "testDebugUnitTest"] }) {
+            throw new GradleException("OpenVPN emulator requires an isolated x86-64 debug APK")
+        }
+    }
+    def dualCandidate = project.findProperty("enableDualEngineTest") == "true"
+    if (dualCandidate && (project.findProperty("enableOpenVpnCandidate") != "true" ||
+            project.findProperty("enableMihomo") != "true" ||
+            project.findProperty("enableOpenVpnEmulator") == "true" ||
+            project.findProperty("target-platform") != "android-arm,android-arm64" ||
+            !gradle.startParameter.taskNames.every { it.tokenize(":").last() in ["assembleDebug", "assembleDebugAndroidTest", "testDebugUnitTest"] })) {
+        throw new GradleException("Dual candidate requires both engines and ARM debug tasks")
+    }
+    if (!dualCandidate && project.findProperty("enableOpenVpnCandidate") == "true" &&
+            project.findProperty("enableMihomo") == "true") {
+        throw new GradleException("Explicit dual-engine test flag required")
+    }
+    if (project.findProperty("enableOpenVpnCandidate") == "true") {
+        ["enableProcessGuardExperiment", "nativeTestPackage", "enableNativeTunnels"].each { flag ->
+            if (project.findProperty(flag) == "true") {
+                throw new GradleException("OpenVPN candidate requires an isolated test build")
+            }
+        }
+        def emulator = project.findProperty("enableOpenVpnEmulator") == "true"
+        def openVpnDir = rootProject.file(emulator ? "../.cache/openvpn3-emulator-jni" : "../.cache/openvpn3-jni")
+        (emulator ? ["x86_64"] : ["arm64-v8a", "armeabi-v7a"]).each { abi ->
+            if (!new File(openVpnDir, "${abi}/libopenvpn-candidate.so").isFile()) {
+                throw new GradleException("Missing staged OpenVPN candidate for " + abi)
+            }
+        }
+        sourceSets.debug.jniLibs.srcDir openVpnDir
+    }
     buildTypes {
+        if (uiPerformanceLab) {
+            profile {
+                applicationIdSuffix ".uiperflab"
+                versionNameSuffix "-ui-perf-lab"
+                signingConfig signingConfigs.debug
+            }
+        }
         debug {
             externalNativeBuild {
                 cmake {
@@ -155,9 +317,24 @@ android {
             }
             // Explicit test-distribution mode: install beside the production app
             // instead of replacing a release-signed com.blackoutkit.vpn build.
-            if (project.findProperty("enableProcessGuardExperiment") == "true") {
+            if (shiftBindingProbe) {
+                applicationIdSuffix ".shiftbindingtest"
+                versionNameSuffix "-shift-binding-test"
+            } else if (project.findProperty("enableProcessGuardExperiment") == "true") {
                 applicationIdSuffix ".guardtest"
                 versionNameSuffix "-guard-test"
+            } else if (directArmCandidate) {
+                applicationIdSuffix ".dualdirecttest"
+                versionNameSuffix "-dual-direct-test.1"
+            } else if (dualCandidate) {
+                applicationIdSuffix ".dualenginetest"
+                versionNameSuffix "-dual-engine-test.1"
+            } else if (project.findProperty("enableOpenVpnCandidate") == "true") {
+                applicationIdSuffix ".openvpntest"
+                versionNameSuffix "-openvpn-test.1"
+            } else if (project.findProperty("enableMihomo") == "true") {
+                applicationIdSuffix ".mihomotest"
+                versionNameSuffix "-mihomo-test.1"
             } else if (project.findProperty("nativeTestPackage") == "true") {
                 applicationIdSuffix ".nativetest"
                 versionNameSuffix "-native-test.7"
@@ -171,6 +348,10 @@ android {
             }
             // Never enable an unverified tunnel in a distribution build.
             buildConfigField "boolean", "ENABLE_EXPERIMENTAL_NATIVE_TUNNELS", "false"
+            buildConfigField "boolean", "ENABLE_MIHOMO_DIRECT_TUN", "false"
+            buildConfigField "boolean", "ENABLE_MIHOMO_HOOK_TRACE", "false"
+            buildConfigField "boolean", "ENABLE_EXPERIMENTAL_MIHOMO", "false"
+            buildConfigField "boolean", "ENABLE_EXPERIMENTAL_OPENVPN", "false"
             signingConfig = hasReleaseKey ? signingConfigs.release : signingConfigs.debug
             minifyEnabled true
             shrinkResources = true
@@ -202,13 +383,32 @@ android {
         // APK. If you ever need them back, delete the two `exclude` lines below.
         // Extract to nativeLibraryDir at install time (see the comment above).
         jniLibs.useLegacyPackaging = true
+        if (shiftBindingProbe) {
+            // Preserve the exact staged diagnostic library bytes for ABI proof.
+            jniLibs.keepDebugSymbols += ["**/libblackout_shift_probe.so"]
+        }
+        if (project.findProperty("enableOpenVpnCandidate") == "true") {
+            jniLibs.keepDebugSymbols += ["**/libopenvpn-candidate.so"]
+        }
+        if (project.findProperty("enableMihomo") == "true") {
+            jniLibs.keepDebugSymbols += ["**/libmihomo.so"]
+            if (mihomoEmulator) jniLibs.keepDebugSymbols += ["**/libtun2socks.so"]
+        }
         // Exact candidate byte comparison in the isolated native test APK.
         if (project.findProperty("nativeTestPackage") == "true") {
             jniLibs.keepDebugSymbols += ["**/libsingbox.so", "**/libtun2socks.so"]
         }
 
         exclude 'lib/x86/**'
-        exclude 'lib/x86_64/**'
+        if (shiftBindingProbe) {
+            exclude 'lib/armeabi-v7a/**'
+        }
+        if (project.findProperty("enableOpenVpnEmulator") == "true" || mihomoEmulator || uiPerformanceLab) {
+            exclude 'lib/arm64-v8a/**'
+            exclude 'lib/armeabi-v7a/**'
+        } else {
+            exclude 'lib/x86_64/**'
+        }
     }
 
     // libv2ray.aar carries Xray's geoip/geosite databases. Measured effect of

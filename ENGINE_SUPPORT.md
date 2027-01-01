@@ -1,4 +1,21 @@
-# Engine support — current evidence (2026-11-27)
+# Engine support — current evidence (2026-12-02)
+
+| Runtime | Published v1.19.4 | Development evidence |
+| --- | --- | --- |
+| Xray | Shipping | Existing runtime and regression baseline |
+| sing-box | Shipping | Existing runtime; maintainer reports working |
+| Native WireGuard / AmneziaWG | Default-off native candidate | Maintainer reports working; full native promotion matrix open |
+| OpenVPN | Configuration import only | Private native Android runtime; controlled real-server and emulator traffic evidence |
+| Mihomo | Default-off candidate | Private direct-TUN runtime; controlled Android IPv4/IPv6 TCP, UDP and DNS evidence |
+| Independent Rust core | Experimental | Host netstack and lifecycle tests; no production promotion |
+
+The maintainer reported that the private ARM64 dual-engine test APK at
+`77c9c46` works on a Redmi 13. This does not establish coverage of every
+engine, profile, failure mode or device. Both new engine paths remain
+private until release acceptance. See [engine acceptance](docs/OPENVPN_MIHOMO_ACCEPTANCE.md)
+for exact fixture scope, credential/routing restrictions and outstanding gates.
+
+## Published baseline (2026-11-27)
 
 Published v1.19.4 ships the existing Xray and sing-box paths. Xray has prior Android traffic evidence; successful builds are not per-protocol hardware interoperability evidence. Native WG/AWG and Mihomo remain experimental/default-off. OpenVPN is configuration-only. The independent Rust core has IPv4 TCP netstack, direct UDP and plain-TCP VLESS experiments, not full authenticated protocol, proxied UDP, IPv6 or Android end-to-end acceptance. Unsupported protocols refuse rather than direct-dial. iOS unsigned build does not establish a usable device tunnel. See [current status](CURRENT_STATUS.md) and [acceptance gates](docs/ENGINEERING_ACCEPTANCE.md).
 

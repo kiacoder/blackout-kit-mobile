@@ -14,7 +14,7 @@ on:
       - 'tool/go_engine_candidates/**'
       - '.github/workflows/native-go-candidates.yml'
   pull_request:
-    branches: [main, develop]
+    branches: [main, develop, 'docs/release-catalog-refresh']
     paths:
       - 'tool/build_pinned_go_engines.py'
       - 'tool/compare_go_candidate_replicas.py'
@@ -51,9 +51,9 @@ jobs:
       - name: Verify and extract pinned Go archive
         run: |
           set -euo pipefail
-          archive="$RUNNER_TEMP/go1.27.4.linux-amd64.tar.gz"
-          curl --fail --location --retry 3 --max-time 300 --output "$archive" https://go.dev/dl/go1.27.4.linux-amd64.tar.gz
-          echo "7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840  $archive" | sha256sum --check
+          archive="$RUNNER_TEMP/go1.27.5.linux-amd64.tar.gz"
+          curl --fail --location --retry 3 --max-time 300 --output "$archive" https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+          echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  $archive" | sha256sum --check
           mkdir "$RUNNER_TEMP/verified-go"
           tar -xzf "$archive" -C "$RUNNER_TEMP/verified-go"
           echo "$RUNNER_TEMP/verified-go/go/bin" >> "$GITHUB_PATH"

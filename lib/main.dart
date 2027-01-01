@@ -65,7 +65,7 @@ void main() async {
   // and LanguageSettingsScreen-style callers do Get.find<LocalizationService>().
   Get.put<LocalizationService>(LocalizationService());
 
-  Get.put<ConfigController>(
+  final configController = Get.put<ConfigController>(
     ConfigController(
       configService: configService,
       githubService: githubService,
@@ -84,12 +84,7 @@ void main() async {
   // defaults for a frame and could act on them (auto-connecting to a config,
   // scheduling a scan) before the real values arrived.
   await settingsController.initialize();
-
-  // Android 13+ needs a runtime grant before the VPN status notification can
-  // be shown; without this prompt the tunnel notification is silently dropped.
-  try {
-    await vpnService.requestNotificationPermission();
-  } catch (_) {}
+  await configController.initialize();
 
   Get.put<SiteCheckService>(
     SiteCheckService(
@@ -108,6 +103,9 @@ void main() async {
     ipInfoService.setLookupsEnabled(settingsController.showMyLocation.value);
   } catch (_) {}
 
+  // Schedule immediately before constructing the controller and running the
+  // app: no intervening asynchronous startup work before runApp.
+  final startupPermission = vpnService.scheduleStartupNotificationPermission();
   Get.put<ConnectionController>(
     ConnectionController(
       vpnService: vpnService,
@@ -118,6 +116,7 @@ void main() async {
       debugService: debugService,
       siteCheckService: Get.find<SiteCheckService>(),
       ipInfoService: ipInfoService,
+      startupPermission: startupPermission,
       logger: logger,
     ),
   );

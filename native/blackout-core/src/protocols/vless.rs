@@ -21,28 +21,6 @@ pub struct VlessRealityDialer {
 }
 
 impl VlessRealityDialer {
-    pub fn new(
-        server: String,
-        port: u16,
-        uuid: String,
-        flow: Option<String>,
-        sni: String,
-        public_key: String,
-        short_id: String,
-        spider_x: Option<String>,
-    ) -> Self {
-        Self {
-            server,
-            port,
-            uuid,
-            flow,
-            sni,
-            public_key,
-            short_id,
-            spider_x,
-        }
-    }
-
     /// Formats the standard VLESS request header for a target destination.
     ///
     /// VLESS Header Layout:

@@ -82,6 +82,7 @@ app.*.map.json
 # Android local/secret state
 android/local.properties
 android/.gradle/
+/android/build/
 android/key.properties
 key.properties
 *.jks

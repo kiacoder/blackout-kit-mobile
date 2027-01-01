@@ -101,6 +101,35 @@ void main() {
       expect(options.validationError, contains('IPv6'));
     });
 
+    test('direct Mihomo accepts only usable unscoped IPv6 resolvers', () {
+      const valid = VpnSessionOptions(dnsServers: ['2001:db8::53', '1.1.1.1']);
+      expect(valid.validationErrorFor(allowIpv6Dns: true), isNull);
+      expect(valid.validationError, isNotNull);
+      for (final bad in ['::', '::1', 'fe80::1', 'ff02::1', '2001:db8::53%eth0']) {
+        expect(VpnSessionOptions(dnsServers: [bad])
+            .validationErrorFor(allowIpv6Dns: true), isNotNull);
+      }
+    });
+
+    test('rejects ambiguous or non-unicast IPv4 resolvers on every engine', () {
+      for (final bad in ['0.0.0.0', '0.1.2.3', '127.0.0.1', '169.254.1.1',
+        '224.0.0.1', '240.0.0.1', '255.255.255.255', '001.2.3.4']) {
+        expect(VpnSessionOptions.isTunnelDns(bad), isFalse, reason: bad);
+        expect(VpnSessionOptions.resolverError(bad), contains('IPv4'));
+        expect(VpnSessionOptions.resolverError(bad, allowIpv6Dns: true),
+            contains('IPv4'));
+      }
+      expect(VpnSessionOptions.isTunnelDns('192.168.1.1'), isTrue);
+      expect(VpnSessionOptions.isTunnelDns('10.0.0.53'), isTrue);
+    });
+
+    test('rejects mapped IPv6 in both hex and dotted spelling', () {
+      for (final bad in ['::ffff:c000:235', '::ffff:192.0.2.53']) {
+        expect(VpnSessionOptions.isUsableIpv6Dns(bad), isFalse);
+        expect(VpnSessionOptions.resolverError(bad, allowIpv6Dns: true), isNotNull);
+      }
+    });
+
     test('rejects a hostname, because addDnsServer only takes IPs', () {
       const options = VpnSessionOptions(dnsServers: ['dns.google']);
       expect(options.validationError, contains('not an IP address'));

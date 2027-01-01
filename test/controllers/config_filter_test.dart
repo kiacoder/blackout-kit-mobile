@@ -127,4 +127,38 @@ void main() {
     expect(map.containsKey(config.getHash()), isTrue);
     expect(map[config.getHash()], isA<DateTime>());
   });
+
+  test('single fastest selection respects visibility and live results', () {
+    final slow = vless('slow.invalid', 'Slow');
+    final fast = vless('fast.invalid', 'Fast');
+    final hidden = vless('hidden.invalid', 'Hidden');
+    final failed = vless('failed.invalid', 'Failed');
+    final unknown = vless('unknown.invalid', 'Unknown');
+    final tied = vless('tie.invalid', 'Tie');
+    controller.sources.value = [
+      const ConfigSource(id: 's1', name: 'Enabled', owner: 'a', repo: 'a'),
+      const ConfigSource(
+        id: 's2', name: 'Disabled', owner: 'b', repo: 'b', isEnabled: false,
+      ),
+    ];
+    controller.allConfigs.value = [slow, fast, hidden, failed, unknown, tied];
+    controller.sourceIdsByHash[hidden.getHash()] = {'s2'};
+    expect(controller.getTopConfigs(limit: 1), isEmpty);
+    for (final (config, latency) in [
+      (slow, 200), (fast, 20), (hidden, 1), (tied, 20),
+    ]) {
+      controller.testResults[config.getHash()] =
+          TestResult.success(configHash: config.getHash(), latencyMs: latency);
+    }
+    controller.testResults[failed.getHash()] = TestResult(
+      configHash: failed.getHash(), status: TestStatus.failed, latencyMs: 1,
+    );
+    controller.testResults[unknown.getHash()] =
+        TestResult.success(configHash: unknown.getHash());
+    expect(controller.getTopConfigs(limit: 1), [fast]);
+    controller.testResults[fast.getHash()] =
+        TestResult.failed(configHash: fast.getHash());
+    expect(controller.getTopConfigs(limit: 1), [tied]);
+    expect(controller.getTopConfigs(limit: 3), [tied, slow, unknown]);
+  });
 }

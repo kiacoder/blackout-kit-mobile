@@ -44,11 +44,11 @@ typedef struct {
 int32_t blackout_init(int32_t log_level);
 
 /**
- * Starts the experimental session on the provided TUN file descriptor.
- * The current implementation reads/parses packets but does not forward traffic.
- *
- * In Android VpnService: pass a valid borrowed fd from VpnService.Builder.establish().
- * iOS integration is not implemented or verified.
+ * Starts an experimental, not production-approved session.
+ * On Unix, pass a valid borrowed nonblocking TUN descriptor; the core
+ * duplicates it once without changing its flags or closing the original.
+ * The caller must keep the original valid during start and own its release.
+ * Windows TUN start and iOS integration are not implemented or verified.
  *
  * @param tun_fd Valid open file descriptor to the TUN interface
  * @param config_json Null-terminated JSON string containing proxy options
@@ -57,10 +57,14 @@ int32_t blackout_init(int32_t log_level);
 int32_t blackout_start(int32_t tun_fd, const char* config_json);
 
 /**
- * Gracefully stops the active tunnel and terminates all child connections.
+ * Signals stop and waits up to two seconds for the main session task to exit.
+ * Call from an ordinary host thread, not a Tokio runtime worker.
+ * On timeout, the session remains reserved and replacement is refused until
+ * completion. Normal session shutdown cancels and joins its tracked TCP pumps.
+ * This is not a guarantee of cancellation of external blocking resolver work.
  * Safe to call even if the engine is stopped.
  *
- * @return BLACKOUT_OK on success
+ * @return BLACKOUT_OK on confirmed main-session exit, or negative error code
  */
 int32_t blackout_stop(void);
 

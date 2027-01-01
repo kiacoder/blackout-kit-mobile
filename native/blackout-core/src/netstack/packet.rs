@@ -125,11 +125,11 @@ impl PacketHeader {
 /// Classic 16-bit ones' complement Internet checksum (RFC 1071).
 pub fn internet_checksum(data: &[u8]) -> u16 {
     let mut sum: u32 = 0;
-    let mut chunks = data.chunks_exact(2);
-    for chunk in &mut chunks {
-        sum += u16::from_be_bytes([chunk[0], chunk[1]]) as u32;
+    let (chunks, remainder) = data.as_chunks::<2>();
+    for chunk in chunks {
+        sum += u16::from_be_bytes(*chunk) as u32;
     }
-    if let [odd] = chunks.remainder() {
+    if let [odd] = remainder {
         sum += ((*odd as u16) << 8) as u32;
     }
     // Fold carries until the high 16 bits are zero.
@@ -413,5 +413,21 @@ mod tests {
 
         let header = PacketHeader::parse(&packet).unwrap();
         assert_eq!(udp_payload(&packet, &header).unwrap(), b"data");
+    }
+}
+
+#[cfg(test)]
+mod checksum_vectors {
+    use super::internet_checksum;
+
+    #[test]
+    fn checksum_preserves_even_odd_and_empty_inputs() {
+        assert_eq!(internet_checksum(&[]), 0xffff);
+        assert_eq!(internet_checksum(&[0x01]), 0xfeff);
+        assert_eq!(internet_checksum(&[0x01, 0x02, 0x03]), 0xfbfd);
+        assert_eq!(
+            internet_checksum(&[0x00, 0x01, 0xf2, 0x03, 0xf4, 0xf5, 0xf6, 0xf7]),
+            0x220d
+        );
     }
 }

@@ -71,7 +71,7 @@ pub mod android {
 
     #[no_mangle]
     pub extern "system" fn Java_com_blackoutkit_vpn_BlackoutCoreEngine_blackout_1get_1last_1error(
-        mut env: JNIEnv,
+        env: JNIEnv,
         _class: JClass,
         buffer: jni::objects::JByteArray,
         max_len: jint,

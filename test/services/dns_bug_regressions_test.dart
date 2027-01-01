@@ -116,6 +116,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);
@@ -138,6 +139,25 @@ void main() {
       expect(service.lastError.value, contains('IPv6'));
       expect(settings.customDnsServer.value, '1.1.1.1');
       expect(settings.dnsProviderKey.value, 'cloudflare');
+    });
+
+    test('stores usable IPv6 only for a capable build', () async {
+      await service.setCustomDnsServer('2001:db8::53', allowIpv6Dns: true);
+      expect(service.lastError.value, isNull);
+      expect(settings.customDnsServer.value, '2001:db8::53');
+      await service.setCustomDnsServer('fe80::1', allowIpv6Dns: true);
+      expect(service.lastError.value, isNotNull);
+      expect(settings.customDnsServer.value, '2001:db8::53');
+    });
+
+    test('rejects unusable IPv4 without losing the existing resolver', () async {
+      await service.setCustomDnsServer('9.9.9.9');
+      for (final bad in ['127.0.0.1', '224.0.0.1', '255.255.255.255', '01.1.1.1']) {
+        await service.setCustomDnsServer(bad, allowIpv6Dns: true);
+        expect(service.lastError.value, contains('IPv4'));
+        expect(settings.customDnsServer.value, '9.9.9.9');
+        expect(settings.dnsProviderKey.value, 'custom');
+      }
     });
 
     test('accepts a usable IPv4 address and clears the error', () async {
@@ -204,6 +224,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);
@@ -259,6 +280,7 @@ void main() {
     });
 
     tearDown(() async {
+      await settings.drainPendingSaves();
       Get.reset();
       await Hive.close();
       await dir.delete(recursive: true);

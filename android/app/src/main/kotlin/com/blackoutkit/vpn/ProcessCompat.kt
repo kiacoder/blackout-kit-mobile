@@ -48,6 +48,9 @@ internal object ProcessCompat {
         val process = ProcessBuilder(command).redirectErrorStream(true).start()
         var drainStarted = false
         try {
+            // No subprocess accepts interactive input from the app. Closing
+            // stdin releases an unused pipe and makes EOF explicit.
+            process.outputStream.close()
             discardOutput(process)
             drainStarted = true
             return process

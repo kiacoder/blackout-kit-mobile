@@ -2,6 +2,21 @@
 
 Published v1.19.4, PR #27, commit 43c6d91. Local strict Dart analysis and 636 Dart tests passed at 0e1208d. Native lifecycle and vault regression evidence is recorded in [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md). All six tag workflows succeeded; see [release build](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/45970154024) and [Tests](https://github.com/kiacoder/blackout-kit-mobile/actions/runs/45970154032). No current physical-device acceptance is claimed.
 
+## Development checkpoint: 2026-12-02
+
+The private ARM64 dual-engine APK at 77c9c46 has a successful general-use
+Redmi 13 report, not a recorded per-engine or failure-mode acceptance matrix.
+Separate verified runs: Flutter 724/724, Android JVM 141/141, focused Python
+46/46, PowerShell result validation 12/12, Windows Rust host 31/31.
+The experimental Rust core passes strict Clippy on Windows and the Android ARM64
+cross-target; this is compilation, not physical-device acceptance.
+At 0249270 the expanded hosted Rust dependency policy passed after removing
+the unused BoringTun chain. Hosted independent sing-box/tun2socks candidate byte
+comparison also passed; this does not prove complete APK reproducibility.
+Latest full hosted application and packaging gates must be checked at the exact
+PR head. See [engineering acceptance](docs/ENGINEERING_ACCEPTANCE.md) and
+[release security](docs/RELEASE_SECURITY.md).
+
 ## Historical checkpoint: 2026-11-16
 
 The following sections preserve historical test results; they do not describe the current toolchain or release status.

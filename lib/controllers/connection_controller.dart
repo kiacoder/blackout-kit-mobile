@@ -11,7 +11,11 @@ import 'package:logger/logger.dart';
 import 'config_controller.dart';
 import 'settings_controller.dart';
 import '../models/config.dart';
+import '../models/openvpn_profile.dart';
+import '../services/openvpn_credentials.dart';
+import '../widgets/openvpn_credentials_dialog.dart';
 import '../models/test_result.dart';
+import '../models/scan_batch_index.dart';
 import '../services/localization_service.dart';
 import '../models/vpn_session_options.dart';
 import '../services/vpn_service.dart';
@@ -51,6 +55,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// addresses + locations shown on the home screen. Null keeps those rows
   /// hidden.
   final IpInfoService? ipInfoService;
+  final Future<void>? startupPermission;
   final Logger _log;
 
   // Observable state
@@ -174,13 +179,19 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   static const int _probeConcurrency = 16;
 
   bool get isConnected => state.value == ConnectionState.connected;
+  final RxBool nativeRecovering = RxBool(false);
+  final RxBool nativeTunnelHeld = RxBool(false);
+  final RxBool nativeCleanupPending = RxBool(false);
 
   DateTime? _connectionStartTime;
   Timer? _uptimeTimer;
 
   /// Foreground-only liveness watchdog (see [_startLivenessWatchdog]).
   Timer? _livenessTimer;
+  Worker? _livenessIntervalWorker;
   bool _livenessInFlight = false;
+  bool _foreground = true;
+  int _lifecycleEpoch = 0;
   bool _closed = false;
   bool _scanInFlight = false;
 
@@ -199,6 +210,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     required this.debugService,
     this.siteCheckService,
     this.ipInfoService,
+    this.startupPermission,
     Logger? logger,
   }) : _log = logger ?? Logger();
 
@@ -223,11 +235,19 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     // state must be reconciled with the native truth, or the UI shows
     // "not connected" under a live VPN notification icon.
     WidgetsBinding.instance.addObserver(this);
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     // React to the native service's status pushes. Without this the UI kept
     // claiming "Connected" (with a ticking uptime) after the engine died, the
     // user revoked the VPN in system settings, or another VPN app took over.
     vpnService.onStatusChanged = _onNativeStatus;
     reconcileWithNativeService().then((_) => _maybeAutoConnect());
+    if (Get.isRegistered<SettingsController>()) {
+      _livenessIntervalWorker = ever<int>(
+        Get.find<SettingsController>().autoTestIntervalMinutes,
+        (_) => _startLivenessWatchdog(),
+      );
+    }
     _startLivenessWatchdog();
   }
 
@@ -245,12 +265,31 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// Handles a status pushed by the native service.
   void _onNativeStatus(String status, String? error) {
     switch (status) {
+      case 'reconnecting':
+        if (!_operationInFlight && state.value != ConnectionState.disconnecting) {
+          _showNativeRecovery();
+        }
+        break;
       case 'connected':
+        nativeCleanupPending.value = false;
+        nativeTunnelHeld.value = false;
+        if (nativeRecovering.value) {
+          nativeRecovering.value = false;
+          state.value = ConnectionState.idle;
+        }
         // A tunnel came up behind the app's back (re-attached engine, or a
         // connect that outlived the process).
         if (_canAdopt) reconcileWithNativeService();
         break;
       case 'disconnected':
+        nativeCleanupPending.value = false;
+        nativeTunnelHeld.value = false;
+        if (nativeRecovering.value) {
+          nativeRecovering.value = false;
+          state.value = ConnectionState.idle;
+          selectedConfig.value = null;
+          statusMessage.value = LocalizationService.t('status_tunnel_ended');
+        }
         if (state.value == ConnectionState.testing && _operationInFlight) {
           _sessionEpoch++;
           state.value = ConnectionState.error;
@@ -274,8 +313,17 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
           debugService.logAction('tunnel_lost', {'reason': 'disconnected'});
         }
         break;
-      case 'error':
+      case 'cleanup_pending':
+        _showCleanupPending();
+        break;
       case 'blocked':
+        nativeCleanupPending.value = false;
+        nativeTunnelHeld.value = true;
+        _showHeldTunnel();
+        break;
+      case 'error':
+        nativeTunnelHeld.value = false;
+        nativeRecovering.value = false;
         if (state.value == ConnectionState.testing && _operationInFlight) {
           _sessionEpoch++;
           state.value = ConnectionState.error;
@@ -322,12 +370,57 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     }
   }
 
+  void _showCleanupPending() {
+    nativeCleanupPending.value = true;
+    nativeTunnelHeld.value = false;
+    nativeRecovering.value = false;
+    _clearRecoveryState();
+    _sessionEpoch++;
+    state.value = ConnectionState.error;
+    statusMessage.value = LocalizationService.t('status_cleanup_pending');
+    connectedIP.value = null;
+    exitIpInfo.value = null;
+    _connectionStartTime = null;
+    _stopUptimeCounter();
+  }
+
+  void _showHeldTunnel() {
+    nativeRecovering.value = false;
+    nativeTunnelHeld.value = true;
+    _sessionEpoch++;
+    state.value = ConnectionState.error;
+    statusMessage.value = LocalizationService.t('status_tunnel_held');
+    connectedIP.value = null;
+    exitIpInfo.value = null;
+    _connectionStartTime = null;
+    _stopUptimeCounter();
+    if (lastKnownWorkingConfig.value != null && !_candidateAttemptInFlight) {
+      _requestRecovery(statusMessage.value);
+    }
+  }
+
+  void _showNativeRecovery() {
+    if (nativeRecovering.value) return;
+    nativeRecovering.value = true;
+    _sessionEpoch++;
+    state.value = ConnectionState.connecting;
+    statusMessage.value = LocalizationService.t('status_native_reconnecting');
+    connectedIP.value = null;
+    exitIpInfo.value = null;
+    connectionUptime.value = 0;
+    _connectionStartTime = null;
+    _stopUptimeCounter();
+  }
+
   /// Connects on launch when the user asked for it, but only after
   /// reconciliation has had its say — adopting a tunnel that survived the
   /// process is not the same as starting a new one.
   Future<void> _maybeAutoConnect() async {
     try {
-      if (isConnected || !_canAdopt) return;
+      if (startupPermission != null) await startupPermission;
+      if (_closed || _operationInFlight || isConnected ||
+          nativeTunnelHeld.value || nativeCleanupPending.value ||
+          nativeRecovering.value || !_canAdopt) return;
       final settings = Get.find<SettingsController>();
       if (!settings.autoConnect.value) return;
       final configController = Get.find<ConfigController>();
@@ -348,17 +441,23 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   ///
   /// Foreground-only by design: a background Dart timer would be killed with
   /// the process anyway, and pretending otherwise would be a lie.
-  void _startLivenessWatchdog() {
+  int get _livenessIntervalMinutes {
+    return Get.isRegistered<SettingsController>()
+        ? Get.find<SettingsController>().autoTestIntervalMinutes.value
+        : 0;
+  }
+
+  void _stopLivenessWatchdog() {
     _livenessTimer?.cancel();
-    int minutes;
-    try {
-      minutes = Get.find<SettingsController>().autoTestIntervalMinutes.value;
-    } catch (_) {
-      return;
-    }
-    if (minutes <= 0) return;
+    _livenessTimer = null;
+  }
+
+  void _startLivenessWatchdog() {
+    _stopLivenessWatchdog();
+    final minutes = _livenessIntervalMinutes;
+    if (_closed || !_foreground || minutes <= 0) return;
     _livenessTimer = Timer.periodic(Duration(minutes: minutes), (_) {
-      _verifyTunnelAlive();
+      if (_livenessIntervalMinutes > 0) _verifyTunnelAlive();
     });
   }
 
@@ -368,7 +467,9 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
     _sessionEpoch++;
     WidgetsBinding.instance.removeObserver(this);
     vpnService.onStatusChanged = null;
-    _livenessTimer?.cancel();
+    _livenessIntervalWorker?.dispose();
+    _livenessIntervalWorker = null;
+    _stopLivenessWatchdog();
     _stopUptimeCounter();
     debugService.logInfo('ConnectionController closing');
     super.onClose();
@@ -376,23 +477,38 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    // Coming back to the foreground is exactly when a desync becomes visible.
-    if (state == AppLifecycleState.resumed) {
-      reconcileWithNativeService().then((_) {
-        _startLivenessWatchdog();
-        // A tunnel that is up but dead is the classic "left it running for
-        // half an hour" failure; check it as soon as the user looks at it.
-        _verifyTunnelAlive();
-      });
+    if (_closed) return;
+    final epoch = ++_lifecycleEpoch;
+    _foreground = state == AppLifecycleState.resumed;
+    if (!_foreground) {
+      _stopLivenessWatchdog();
+      // Preserve the start time and displayed value; resume calculates the
+      // elapsed time again without waking Dart once per second in background.
+      _uptimeTimer?.cancel();
+      _uptimeTimer = null;
+      return;
     }
+    // Reconcile native state before restoring any periodic work.
+    reconcileWithNativeService().then((_) {
+      if (_closed || !_foreground || epoch != _lifecycleEpoch) return;
+      if (isConnected) _startUptimeCounter();
+      _startLivenessWatchdog();
+      if (_livenessIntervalMinutes > 0) _verifyTunnelAlive();
+    });
   }
+
+  @visibleForTesting
+  bool get debugUptimeTimerActive => _uptimeTimer?.isActive == true;
+
+  @visibleForTesting
+  bool get debugLivenessTimerActive => _livenessTimer?.isActive == true;
 
   /// Asks the live tunnel to load a check host and reports failure honestly.
   @visibleForTesting
   Future<void> debugVerifyTunnelAliveForTest() => _verifyTunnelAlive();
 
   Future<void> _verifyTunnelAlive() async {
-    if (_closed || _operationInFlight || _livenessInFlight ||
+    if (_closed || !_foreground || _operationInFlight || _livenessInFlight ||
         !isConnected || isDnsOnly.value || Platform.isIOS) return;
     final verify = siteCheckService;
     if (verify == null || !verify.enabled) return;
@@ -450,7 +566,31 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
       final status = await vpnService.getStatus();
       if (_closed || _operationInFlight || epoch != _sessionEpoch ||
           status['isRunning'] is! bool) return;
+      if (status['isCleanupPending'] == true) {
+        if (!nativeCleanupPending.value) _showCleanupPending();
+        return;
+      }
+      if (status['isCleanupPending'] == false) nativeCleanupPending.value = false;
+      if (status['isTunnelHeld'] == true) {
+        if (!nativeTunnelHeld.value) _showHeldTunnel();
+        return;
+      }
+      if (nativeTunnelHeld.value && status['isTunnelHeld'] == false) {
+        nativeTunnelHeld.value = false;
+      }
+      if (status['isRecovering'] == true) {
+        _showNativeRecovery();
+        return;
+      }
       final nativeRunning = status['isRunning'] == true;
+      if (nativeRecovering.value) {
+        nativeRecovering.value = false;
+        state.value = ConnectionState.idle;
+        if (!nativeRunning) {
+          statusMessage.value = LocalizationService.t('status_tunnel_ended');
+          selectedConfig.value = null;
+        }
+      }
 
       if (nativeRunning && _canAdopt && !isConnected) {
         final name = status['name'] as String?;
@@ -494,8 +634,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         // Nothing to resolve: a DNS-only interface has no exit to describe.
         if (!dnsOnlySession) _fetchConnectedIP();
 
-        _log.i('Adopted a running native tunnel'
-            '${config != null ? " (${config.displayName})" : ""}');
+        // Imported display names may themselves contain credentials or URLs.
+        _log.i('Adopted a running native tunnel');
         debugService.logAction('state_reconciled', {
           'adopted': true,
           'config': name ?? 'unknown',
@@ -785,30 +925,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         };
         final attemptLimit = candidateLimit.clamp(1, working.length);
         final preferred = settings.preferredProtocol.value.toLowerCase();
-        working.sort((a, b) {
-          int probeRank(TestResult result) => switch (result.status) {
-                TestStatus.success => 0,
-                TestStatus.notTested => 1,
-                TestStatus.timeout || TestStatus.failed => 2,
-                TestStatus.testing => 3,
-              };
-          final statusOrder = probeRank(a).compareTo(probeRank(b));
-          if (statusOrder != 0) return statusOrder;
-          final ca = batch.firstWhereOrNull((c) => c.getHash() == a.configHash);
-          final cb = batch.firstWhereOrNull((c) => c.getHash() == b.configHash);
-          final aPreferred = preferred.isNotEmpty &&
-              preferred != 'auto' &&
-              ca?.protocol.toLowerCase() == preferred;
-          final bPreferred = preferred.isNotEmpty &&
-              preferred != 'auto' &&
-              cb?.protocol.toLowerCase() == preferred;
-          if (aPreferred != bPreferred) return aPreferred ? -1 : 1;
-          final latencyOrder =
-              (a.latencyMs ?? 1 << 30).compareTo(b.latencyMs ?? 1 << 30);
-          if (latencyOrder != 0) return latencyOrder;
-          return (cachedResults[a.configHash]?.latencyMs ?? 1 << 30)
-              .compareTo(cachedResults[b.configHash]?.latencyMs ?? 1 << 30);
-        });
+        final batchIndexByHash = ScanBatchIndex(batch);
+        batchIndexByHash.sortForAttempts(working, cachedResults, preferred);
 
         // One VPN session at a time: each candidate is genuinely connected,
         // traffic is checked through the established tunnel, then a rejected
@@ -822,8 +940,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
           final absoluteIndex = batchStart + attempt;
           _resumeCursor = absoluteIndex;
           final result = working[attempt];
-          final config =
-              batch.firstWhereOrNull((c) => c.getHash() == result.configHash);
+          final config = batchIndexByHash[result.configHash];
           if (config == null) continue;
           _clearRecoveryState();
           candidateConfig.value = config;
@@ -904,8 +1021,8 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
             state.value = ConnectionState.connected;
             lastKnownWorkingConfig.value = config;
             _resumeQueue = [
-              ...working.skip(attempt + 1).map((candidate) => batch.firstWhere(
-                  (entry) => entry.getHash() == candidate.configHash)),
+              ...working.skip(attempt + 1).map(
+                  (candidate) => batchIndexByHash[candidate.configHash]!),
               ...toScan.skip(batchStart + batch.length),
             ];
             // The retained queue now starts with the first untried config.
@@ -1075,7 +1192,10 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
       // options were built with a hardcoded 1.1.1.1 and the profile's
       // resolver never reached the tunnel.
       final options = buildSessionOptions(config);
-      final optionProblem = options.validationError;
+      final optionProblem = options.validationErrorFor(
+        allowIpv6Dns: config is MihomoConfig &&
+            _enginePolicy.mihomoDirectIpv6Available,
+      );
       if (optionProblem != null) {
         state.value = ConnectionState.error;
         statusMessage.value = optionProblem;
@@ -1086,7 +1206,47 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
         return false;
       }
 
-      final success = await vpnService.connect(config, options: options);
+      final bool success;
+      final interactive = config is OpenVpnConfig &&
+          OpenVpnProfile.parse(config.configContent)?.directives.contains('auth-user-pass') == true;
+      final encryptedKey = config is OpenVpnConfig &&
+          OpenVpnProfile.needsKeyPassword(config.configContent);
+      if (config is OpenVpnConfig && (interactive || encryptedKey) && !_candidateAttemptInFlight) {
+        final library = Get.isRegistered<ConfigController>()
+            ? Get.find<ConfigController>().configService : null;
+        final canRemember = interactive && library?.canRememberOpenVpn(config) == true;
+        final saved = canRemember ? library?.readOpenVpnLogin(config) : null;
+        final context = Get.context;
+        final OpenVpnCredentials? credentials;
+        try {
+          credentials = context == null || !context.mounted ? null :
+              await requestOpenVpnCredentials(context, interactive: interactive,
+                  encryptedKey: encryptedKey, canRemember: canRemember, saved: saved);
+        } finally {
+          saved?.clear();
+        }
+        if (credentials == null || _cancelRequested) {
+          credentials?.clear();
+          state.value = ConnectionState.idle;
+          statusMessage.value = LocalizationService.t('openvpn_auth_cancelled');
+          return false;
+        }
+        try {
+          if (canRemember) await library!.updateOpenVpnLogin(config, credentials);
+        } catch (_) {
+          credentials.clear();
+          state.value = ConnectionState.error;
+          statusMessage.value = LocalizationService.t('openvpn_auth_storage_error');
+          return false;
+        }
+        if (_cancelRequested) {
+          credentials.clear();
+          return false;
+        }
+        success = await vpnService.connectAuthenticatedOpenVpn(config, credentials, options: options);
+      } else {
+        success = await vpnService.connect(config, options: options);
+      }
 
       if (success) {
         if (_cancelRequested) {
@@ -1203,6 +1363,7 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   Future<bool> _disconnectImpl() async {
     try {
+      nativeRecovering.value = false;
       state.value = ConnectionState.disconnecting;
       statusMessage.value = LocalizationService.t('status_disconnecting');
       // Invalidate in-flight exit-IP lookups. _fetchConnectedIP captures this
@@ -1221,6 +1382,9 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
       final success = await vpnService.disconnect();
 
       if (success) {
+        nativeTunnelHeld.value = false;
+        nativeCleanupPending.value = false;
+        _clearRecoveryState();
         state.value = ConnectionState.idle;
         statusMessage.value = LocalizationService.t('status_disconnected');
         selectedConfig.value = null;
@@ -1422,15 +1586,34 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
   /// interface with no routes and no engine: traffic stays direct, name
   /// lookups move.
   Future<bool> connectDnsOnly() async {
+    if (_operationInFlight || isConnected || nativeTunnelHeld.value ||
+        nativeCleanupPending.value || nativeRecovering.value) {
+      _log.w('DNS-only connect refused: another session or operation is active');
+      return false;
+    }
+    _operationInFlight = true;
+    try {
+      return await _connectDnsOnlyImpl();
+    } catch (_) {
+      state.value = ConnectionState.error;
+      isDnsOnly.value = false;
+      statusMessage.value = LocalizationService.t('dns_only_needs_resolver');
+      _log.e('DNS-only connection failed');
+      return false;
+    } finally {
+      _operationInFlight = false;
+    }
+  }
+
+  Future<bool> _connectDnsOnlyImpl() async {
     // selectedResolvers, not resolvers: the latter answers 1.1.1.1 while the
     // leak-prevention toggle is off, which is exactly the case DNS-only mode
     // exists for.
-    final resolvers = dnsLeakPreventionService.selectedResolvers
-        .where(VpnSessionOptions.isTunnelDns)
-        .toList();
-    if (resolvers.isEmpty) {
+    final resolvers = List<String>.of(dnsLeakPreventionService.selectedResolvers);
+    final problem = VpnSessionOptions(dnsServers: resolvers).validationError;
+    if (problem != null) {
       state.value = ConnectionState.error;
-      statusMessage.value = LocalizationService.t('dns_only_needs_resolver');
+      statusMessage.value = problem;
       return false;
     }
 
@@ -1484,12 +1667,16 @@ class ConnectionController extends GetxController with WidgetsBindingObserver {
 
   void _startUptimeCounter() {
     _uptimeTimer?.cancel();
-    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) {
+    _uptimeTimer = null;
+    if (_closed || !_foreground || _connectionStartTime == null) return;
+    void update() {
       final start = _connectionStartTime;
       if (start == null) return;
       connectionUptime.value =
           DateTime.now().difference(start).inMilliseconds / 1000.0;
-    });
+    }
+    update();
+    _uptimeTimer = Timer.periodic(const Duration(seconds: 1), (_) => update());
   }
 
   void _stopUptimeCounter() {

@@ -4,6 +4,7 @@ import 'package:get/get.dart';
 import '../controllers/config_controller.dart';
 import '../controllers/connection_controller.dart';
 import '../models/config.dart';
+import '../models/benchmark_run.dart';
 import '../models/test_result.dart';
 
 class SpeedTestScreen extends StatefulWidget {
@@ -39,6 +40,7 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
   static const int _benchmarkConcurrency = 16;
 
   Future<void> _runFullBenchmark() async {
+    if (_isTesting) return;
     // `visibleConfigs` honours disabled repositories; `allConfigs` does not, so
     // the benchmark used to probe (and report on) servers the user had turned
     // off in Settings.
@@ -53,7 +55,8 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
       return;
     }
 
-    final sample = configs.take(_benchmarkSample).toList();
+    final run = BenchmarkRun(configs.take(_benchmarkSample));
+    final sample = run.configs;
     setState(() {
       _isTesting = true;
       _testedCount = 0;
@@ -68,34 +71,36 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
         // A probe just started on this config: label it. The old code kept
         // showing sample.first for the whole run because only the progress
         // count was ever updated.
-        final started = sample
-            .firstWhereOrNull((c) => c.getHash() == hash);
+        final started = run.started(hash);
         if (started != null) {
           setState(() => _currentTestingConfig = started);
         }
         return;
       }
-      setState(() => _testedCount++);
+      if (run.complete(hash)) {
+        setState(() => _testedCount = run.completed);
+      }
     });
 
+    int working;
     try {
       final results =
           await _configController.testerService.testConfigsConcurrently(
         sample,
         concurrency: _benchmarkConcurrency,
       );
-      for (final result in results) {
-        _configController.testResults[result.configHash] = result;
-      }
-    } catch (e) {
+      working = run.countResponding(results);
+      _configController.recordTestResults(results);
+    } catch (_) {
       if (mounted) {
         Get.snackbar(
           'Benchmark Failed'.tr,
-          'The speed test could not finish: $e',
+          'The speed test could not finish'.tr,
           backgroundColor: Colors.red,
           colorText: Colors.white,
         );
       }
+      return;
     } finally {
       // Always drop the callback AND clear the testing state: an exception
       // escaping the try above used to leave the screen spinning forever.
@@ -109,10 +114,6 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
     }
 
     if (mounted) {
-      final working = _configController.testResults.values
-          .where((r) => sample.any((c) => c.getHash() == r.configHash))
-          .where((r) => r.isWorking)
-          .length;
       Get.snackbar(
         'Benchmark Complete'.tr,
         '$working of ${sample.length} servers responded (library holds ${configs.length} configs)',
@@ -278,27 +279,12 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
             child: Obx(() {
               // visibleConfigs, so configs from disabled or untrusted
               // repositories do not appear in a benchmark.
-              final configs = _configController.visibleConfigs;
-              if (configs.isEmpty) {
+              final sorted = _configController.getBenchmarkConfigs();
+              if (sorted.isEmpty) {
                 return Center(
                   child: Text('no_configs_benchmark'.tr, style: TextStyle(color: theme.hintColor)),
                 );
               }
-
-              // Rank by measured latency here instead of reusing
-              // getFilteredConfigs(): that applies the Library screen's filter
-              // and sort (so "Alphabetical" crowned the first name "#1
-              // fastest") and resets the Library's pagination as a side effect.
-              final sorted = List<Config>.of(configs)
-                ..sort((a, b) {
-                  final aMs = _configController.testResults[a.getHash()]
-                          ?.latencyMs ??
-                      1 << 30;
-                  final bMs = _configController.testResults[b.getHash()]
-                          ?.latencyMs ??
-                      1 << 30;
-                  return aMs.compareTo(bMs);
-                });
 
               return ListView.separated(
                 padding: const EdgeInsets.all(12),
@@ -359,7 +345,7 @@ class _SpeedTestScreenState extends State<SpeedTestScreen> {
                         ],
                         IconButton(
                           icon: const Icon(Icons.play_arrow),
-                          onPressed: () => _configController.testConfig(config),
+                          onPressed: _isTesting ? null : () => _configController.testConfig(config),
                           tooltip: 'Test single config'.tr,
                         ),
                       ],

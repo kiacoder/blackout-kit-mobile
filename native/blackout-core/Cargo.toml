@@ -10,13 +10,20 @@ license = "MIT"
 name = "blackout_core"
 crate-type = ["cdylib", "staticlib", "lib"]
 
+[features]
+default = []
+# Private host control adapter only; never enabled by app configuration.
+shift-private-h2 = ["dep:h2", "dep:http", "dep:tokio-rustls"]
+# Isolated instrumentation ABI only; never a normal engine capability.
+shift-private-probe = ["shift-private-h2"]
+
 [dependencies]
 # Async Runtime & Core Utilities
 tokio = { version = "1.38", features = ["rt-multi-thread", "net", "io-util", "sync", "time", "macros", "fs"] }
 futures-util = "0.3"
 bytes = "1.6"
-serde = { version = "1.0", features = ["derive"] }
-serde_json = "1.0"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "1.0"
@@ -36,13 +43,30 @@ ring = "0.17.14"
 # QUIC Stack for Hysteria 2 & TUIC v5
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls"] }
 
-# WireGuard & AmneziaWG (Junk Packet Obfuscation)
-boringtun = "0.7.1"
+# WireGuard / AmneziaWG Rust integration is not implemented.
+# Do not link a tunnel dependency until the implementation is reviewed.
 
 # Cryptography & Hashing (Shadowsocks 2022 blake3 / aes-gcm)
 blake3 = "1.5"
 aes-gcm = "0.10"
 chacha20poly1305 = "0.10"
+
+# Exact existing fixture versions, opt-in only (no default mobile graph change).
+h2 = { version = "=0.4.21", optional = true }
+http = { version = "=1.6.0", optional = true }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"], optional = true }
+
+[dev-dependencies]
+# Shift private authenticated HTTP/2 fixtures; available independently of
+# the default-off host adapter. No default application dependency change.
+h2 = "=0.4.21"
+http = "=1.6.0"
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring"] }
+rcgen = { version = "=0.14.12", default-features = false, features = ["ring"] }
+# Private H3/QUIC fixture only; use the existing locked Quinn/rustls.
+h3 = "=0.0.9"
+h3-quinn = { version = "=0.0.12", features = ["datagram"] }
+h3-datagram = "=0.0.3"
 
 [profile.release]
 opt-level = 3

@@ -106,6 +106,7 @@ jobs:
             native/blackout-core/src/jni.rs \
             native/blackout-core/src/lib.rs \
             native/blackout-core/src/shift.rs \
+            native/blackout-core/src/shift/capsule.rs \
             native/blackout-core/src/shift/http3_fixture.rs \
             native/blackout-core/src/shift/tests.rs \
             native/blackout-core/src/shift/http2_fixture.rs \

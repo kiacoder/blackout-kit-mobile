@@ -24,7 +24,8 @@ Maintainer direction: finish existing v1.20.0 acceptance, then develop BANE
 protocol. See [v1.20.0 plan](docs/V1_20_0_PLAN.md#bane-and-blackout-shift-2027-01-01-design-direction).
 Speed, low sustained latency, battery and thermal safety are explicit
 acceptance requirements. BANE now has an offline evidence/ranking foundation;
-runtime integration and Blackout Shift remain unimplemented.
+runtime integration remains pending. Shift now has a bounded control and framing
+implementation plus authenticated local H2/H3 fixtures, not a shipping engine.
 
 ## Dependency/security refresh after exact 61a176b CI
 
@@ -412,6 +413,33 @@ This is authenticated local H3 control and UDP datagram proof, not
 production proxy runtime, H3 IP/TCP data-plane qualification, real QUIC
 loss/migration tests, device security/thermal/performance or external
 reachability. All release gates remain intact.
+
+## Shift shared capsule codec and draft CI
+
+Maintainer approved publishing the six locally verified Shift commits to the
+existing draft PR #29 despite the previous macOS runner acquisition failure.
+The exact pushed tip e0c432b was verified on the remote draft. The new hosted
+iOS run 53188035279 acquired a macOS runner (job 164706733474) and began
+setup and checkout; the unsigned iOS build is not yet complete. At this
+checkpoint supply chain, quality, offline factory, native host PR and Rust
+Android checks passed; Tests and native Go candidates were still running.
+No release requirement was waived, no merge or release performed.
+
+The transport-neutral Rust capsule codec now lives in normal source rather
+than duplicated fixture code. Caller-provided output storage, borrowed
+decoded payloads, checked QUIC varints, type-0/context-0 encoding and strict
+header/body admission avoid heap allocation in the codec itself. The same
+parser is exercised by the real H2 TCP/TLS UDP and IPv4/v6 fixtures and H3
+context decoding; existing fixture limits, authorization and transport
+deadlines remain intact. Truncated/oversized bodies, invalid sequencing,
+and exhausted capsule budgets poison the state. Unknown capsules consume
+budget, unknown contexts never become payloads. All four legal QUIC varint
+widths accepted. Five new tests cover all 16,384 small varint values and
+boundary values, no partial writes, maximum 4096-byte payload and lifecycle
+failures. Full Rust 78/78, Shift 47/47 in three consecutive runs (141/141),
+Clippy all-targets -D warnings and formatting pass. No dependency changes.
+See [Shift v1](docs/BLACKOUT_SHIFT_V1.md). No runtime engine or device routing
+is enabled; speed, mobile battery and field reachability remain unmeasured.
 
 Historical checkpoints follow.
 

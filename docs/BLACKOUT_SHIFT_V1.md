@@ -338,6 +338,37 @@ new exact versions; local OSV query still returned HTTP 403, so hosted
 full dependency policy remains mandatory. No new runtime transport or
 outbound engine is advertised by the private test-only module.
 
+## Shared bounded capsule framing (2027-01-01)
+
+The normal-source shift/capsule.rs module replaces duplicated fixture
+varint/context parsing and H2 DATAGRAM capsule encoding/admission. This is
+transport-neutral and does not enable an engine, listener or route. It
+encodes into caller storage and borrows the decoded payload, so the codec
+itself makes no heap allocations. The H2 fixture still owns its transport
+buffers and delivery allocation; H3 context decode advances its existing
+Bytes view. No measured throughput or battery claim.
+
+All four RFC 9000 varint widths, including legal wider forms, are accepted;
+the local encoder chooses the shortest. A complete DATAGRAM capsule encodes
+type 0, checked length and context 0 with no partial output writes on error.
+The reader admits a length before reading its body, caps body length at
+the configured payload limit plus up to eight context bytes, and consumes a
+finite capsule budget for every type including unknown ones. The caller
+must enforce channel identity, deadlines and aggregate byte limits. Invalid
+sequencing, malformed bodies or explicit carrier abort permanently poison
+the reader. Unknown context is distinct from an empty datagram. The H2
+fixture discards unknown contexts within budget, and the strict H3 fixture
+rejects them. Limits remain 1200/1400 bytes for the H2 lab and 1000 bytes
+for H3 (no path-MTU or new transport capability assertion).
+
+Five new codec tests include all 16,384 small varints, wider boundaries,
+truncations, output guards, payload limits including 4096, unknown/empty
+contexts and failed/finished lifecycle. Full locked offline Rust 78/78;
+all 47 Shift tests passed three consecutive runs (141/141), preserving the
+real H2 UDP/IP and H3 tests. Clippy all targets -D warnings and formatting
+pass, no dependency or lock change. The production host must still supply
+authentication, protected sockets, actual transport and device integration.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

@@ -6,6 +6,8 @@
 //! The host must actually verify TLS, both peer identities and the HTTP
 //! transport negotiation before issuing a channel lease.
 
+pub mod capsule;
+
 use ring::rand::{SecureRandom, SystemRandom};
 use std::num::NonZeroU64;
 

@@ -3,6 +3,7 @@
 //! host-owned numeric loopback UDP echo socket. No unreliable H3 Datagrams,
 //! arbitrary destination, DNS, external traffic or runtime VPN integration.
 
+use super::super::capsule as codec;
 use super::tcp_fixture::send_chunk;
 use super::*;
 use std::{cell::Cell, net::SocketAddr, rc::Rc};
@@ -55,26 +56,14 @@ impl DatagramBudget {
 // QUIC variable-length integers (RFC 9000), shortest form for local encoding;
 // all four legal widths accepted by the decoder, even non-minimal forms.
 fn encode_varint(value: u64, out: &mut Vec<u8>) -> Result<()> {
-    let (width, prefix) = match value {
-        0..=63 => (1, 0_u64),
-        64..=16383 => (2, 0x4000),
-        16384..=1073741823 => (4, 0x80000000),
-        1073741824..=0x3fffffffffffffff => (8, 0xc000000000000000),
-        _ => return Err(FixtureError::Body),
-    };
-    out.extend_from_slice(&(value | prefix).to_be_bytes()[8 - width..]);
+    let mut encoded = [0; 8];
+    let len = codec::encode_varint(value, &mut encoded).map_err(|_| FixtureError::Body)?;
+    out.extend_from_slice(&encoded[..len]);
     Ok(())
 }
 
 fn decode_varint(bytes: &[u8]) -> Result<(u64, usize)> {
-    let first = *bytes.first().ok_or(FixtureError::Body)?;
-    let width = 1 << (first >> 6);
-    let encoded = bytes.get(..width).ok_or(FixtureError::Body)?;
-    let mut value = u64::from(first & 0x3f);
-    for &byte in &encoded[1..] {
-        value = (value << 8) | u64::from(byte);
-    }
-    Ok((value, width))
+    codec::decode_varint(bytes).map_err(|_| FixtureError::Body)
 }
 
 fn capsule(kind: u64, body: &[u8]) -> Result<Vec<u8>> {
@@ -96,10 +85,9 @@ pub(super) fn datagram_payload(value: &[u8], limit: usize) -> Result<Vec<u8>> {
     if limit > MAX_DATAGRAM || value.len() > limit {
         return Err(FixtureError::Body);
     }
-    let mut body = Vec::with_capacity(value.len() + 1);
-    body.push(0); // CONNECT-UDP context ID 0, RFC 9298
-    body.extend_from_slice(value);
-    capsule(0, &body) // DATAGRAM capsule type 0, RFC 9297
+    let mut encoded = [0; MAX_CAPSULE + codec::MAX_HEADER];
+    let len = codec::encode_datagram(value, limit, &mut encoded).map_err(|_| FixtureError::Body)?;
+    Ok(encoded[..len].to_vec())
 }
 
 pub(super) async fn send_capsule(
@@ -119,9 +107,8 @@ pub(super) async fn send_capsule(
 pub(super) struct CapsuleReader {
     stream: h2::RecvStream,
     remaining: Bytes,
-    capsules: usize,
+    decoder: codec::CapsuleDecoder,
     ended: bool,
-    payload_limit: usize,
 }
 
 impl CapsuleReader {
@@ -136,9 +123,9 @@ impl CapsuleReader {
         Ok(Self {
             stream,
             remaining: Bytes::new(),
-            capsules: 0,
+            decoder: codec::CapsuleDecoder::new(payload_limit, MAX_CAPSULES)
+                .map_err(|_| FixtureError::Body)?,
             ended: false,
-            payload_limit,
         })
     }
 
@@ -189,35 +176,36 @@ impl CapsuleReader {
     }
 
     pub(super) async fn next_datagram(&mut self) -> Result<Option<Vec<u8>>> {
+        let result = self.read_datagram().await;
+        if result.is_err() {
+            self.decoder.abort();
+        }
+        result
+    }
+
+    async fn read_datagram(&mut self) -> Result<Option<Vec<u8>>> {
         loop {
             let Some(kind) = self.varint().await? else {
+                self.decoder.finish().map_err(|_| FixtureError::Body)?;
                 return Ok(None);
             };
             let length = self.varint().await?.ok_or(FixtureError::Body)?;
-            let len = usize::try_from(length).map_err(|_| FixtureError::Body)?;
-            self.capsules += 1;
-            if len > self.payload_limit + 8 || self.capsules > MAX_CAPSULES {
-                return Err(FixtureError::Body);
-            }
+            let len = self
+                .decoder
+                .begin(kind, length)
+                .map_err(|_| FixtureError::Body)?;
             let mut storage = [0; MAX_CAPSULE];
             let body = &mut storage[..len];
             if !self.read_exact_or_end(body).await? {
                 return Err(FixtureError::Body);
             }
-            // RFC 9297 unknown capsules skipped within local resource policy.
-            if kind != 0 {
-                continue;
+            if let Some(payload) = self
+                .decoder
+                .complete(body)
+                .map_err(|_| FixtureError::Body)?
+            {
+                return Ok(Some(payload.to_vec()));
             }
-            let (context, width) = decode_varint(body)?;
-            // RFC 9298 unknown context silently dropped; never becomes UDP.
-            if context != 0 {
-                continue;
-            }
-            let payload = &body[width..];
-            if payload.len() > self.payload_limit {
-                return Err(FixtureError::Body);
-            }
-            return Ok(Some(payload.to_vec()));
         }
     }
 }

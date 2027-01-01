@@ -172,18 +172,11 @@ fn decode_datagram(stream: h3::quic::StreamId, bytes: Bytes) -> Result<Bytes> {
         return Err(H3FixtureError::Body);
     }
     let mut payload = datagram.into_payload();
-    let first = *payload.first().ok_or(H3FixtureError::Body)?;
-    let width = 1 << (first >> 6);
-    let context = payload.get(..width).ok_or(H3FixtureError::Body)?;
-    // This private stream authorizes only context zero. Accept legal wider
-    // encodings of zero but never deliver an unregistered context to UDP.
-    if first & 0x3f != 0 || context[1..].iter().any(|&b| b != 0) {
-        return Err(H3FixtureError::Body);
-    }
+    let data = capsule::context_zero(&payload, MAX_DATAGRAM)
+        .map_err(|_| H3FixtureError::Body)?
+        .ok_or(H3FixtureError::Body)?;
+    let width = payload.len() - data.len();
     payload.advance(width);
-    if payload.len() > MAX_DATAGRAM {
-        return Err(H3FixtureError::Body);
-    }
     Ok(payload)
 }
 

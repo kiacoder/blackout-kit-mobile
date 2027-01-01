@@ -449,6 +449,47 @@ changes or runtime engine promotion. H2 TCP and CONNECT-IP resource
 integration, real host protected routing/device qualification remain
 separate work.
 
+## H2 TCP and CONNECT-IP shared resource admission
+
+Both real private H2 TCP CONNECT and virtual dual-stack CONNECT-IP now
+capture the actual control request ID, exclude it, and admit the subsequent
+authorized data request through SessionGate. The TCP meter is shared by
+concurrently polled send and receive tasks; a checked synchronous borrow
+is released before any I/O await. It charges each nonempty payload (empty
+DATA/FIN is not a TCP payload), preserves the 64KiB directional byte cap,
+1024-byte application chunks, H2 window flow control and half-close, and
+checks exact counts before sealing on success. This is no claim about
+actual mobile socket cancellation, CPU cost or general full-tunnel traffic.
+The explicit adversarial client may send 65,537 bytes to test relay
+budget refusal, never to any external target. A client 4KiB local budget
+refuses before queueing an excess payload.
+
+Repeated testing initially exposed an echo write reset on deliberate
+negative-path abort and then an H2 driver-close timeout. We retained the
+independent count of actual target reads before echo write; only a TCP
+reset/abort/broken pipe is permissible as a labelled cancellation receipt
+after explicit budget refusal, with the target-delivery byte cap independently
+enforced. The ordinary positive test still requires exact echo bytes and
+clean close. No arbitrary I/O failure or timeout is converted to success.
+The client now returns a failed H2 driver immediately instead of awaiting
+a stream that can no longer make progress. After correction, all five TCP
+fixture tests passed 30 consecutive runs (150/150).
+
+CONNECT-IP charges raw complete packets before delivery or reply and
+preserves the 32-packet/16KiB directional caps and 1400 byte lab packet cap,
+checksum, exact route and hop validation, and one-slot virtual endpoint.
+An explicitly adversarial client can exceed its normal packet or byte cap
+by one packet only in the two negative cases, where the relay refuses
+before delivery. In the four-record client cap case exactly four packets
+(154 bytes) reach the virtual endpoint, fifth denied before transmission.
+Eight dual-stack packets (5514 bytes in each direction) remain exact.
+The six IP tests passed ten subsequent runs (60/60).
+
+Full locked offline Rust 87/87 and all-targets Clippy -D warnings passed,
+formatting checked. No dependencies or lock change. The H2 fixture paths
+are now covered by the shared gate; H3 TCP/IP, actual protected routing and
+device/thermal/throughput qualification remain open.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

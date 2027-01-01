@@ -491,6 +491,38 @@ Eight H2 UDP tests five repeats (40/40), seven H3 tests three repeats
 draft e0c432b iOS native Libbox framework and Swift typecheck passed;
 unsigned device build in progress, no iOS success claim or release.
 
+## Shift H2 TCP and IP admission; iOS CI recovered
+
+Exact draft e0c432b completed all eight applicable hosted checks, including
+the unsigned iOS build 53188035279. Normal fast-forward advanced draft PR
+#29 only to verified shared codec 4ee508e. Its five hosted checks passed
+at the latest check (supply, factory, host, quality, Rust Android); Go,
+Tests and iOS still running. No merge, release, or signed-device claim.
+
+The shared resource gate now also covers real authenticated H2 TCP CONNECT
+and the static dual-stack CONNECT-IP fixture. Both retain actual control
+and data stream IDs and independent destination/route validation. The TCP
+fixture admits both directions via one owner, without holding a budget
+borrow across an I/O await. It preserves the 64KiB per-direction payload,
+1024-byte chunks, H2 flow control and half-close. An explicit adversarial
+client's 65,537th byte is refused by relay; separate client 4KiB budget
+refuses before excess send. Negative paths preserve actual independently
+observed target reads even if the echo write resets when cancelled.
+
+A first repeated run reproduced a target connection-reset receipt; a later
+repeat exposed an H2 driver-close timeout. The negative receipt now checks
+independent target byte count even when the socket resets, rejects unknown
+I/O failures, and never classifies cancellation as a successful echo. The
+client returns an H2 driver error before awaiting further stream progress.
+After correction, 30 TCP repeats (150/150) and 10 IP repeats (60/60) passed.
+Full locked offline Rust 87/87 and Clippy all-targets -D warnings passed.
+
+IP retains 32 packets/16KiB per direction, 1400-byte packet cap, checksum,
+address, port and hop validation; same eight IPv4/v6 packets/5514 bytes per
+direction exact. Peer count/byte refusal and separate four-record client
+budget verified (four packets/154 bytes reached virtual endpoint). No
+TUN, raw sockets, general routing, external target or runtime promotion.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

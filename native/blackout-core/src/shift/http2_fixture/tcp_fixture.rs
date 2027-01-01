@@ -2,8 +2,16 @@
 //! exact loopback echo socket created by this test, never a user/peer URL.
 //! No application integration or public/general-purpose proxy.
 
+use super::super::resources::{
+    Direction, FlowKind, Policy, ResourceError, SessionGate, StreamLease, Usage,
+};
 use super::*;
-use std::{cell::Cell, net::SocketAddr, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    net::SocketAddr,
+    rc::Rc,
+    time::Instant,
+};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const MAX_BYTES: usize = 64 * 1024;
@@ -16,6 +24,7 @@ enum TunnelMode {
     WrongAuthority,
     NoTcpCapability,
     Oversized,
+    ClientBudget,
 }
 
 struct TunnelReceipt {
@@ -30,6 +39,78 @@ struct RelayReceipt {
     sent: usize,
     received: usize,
     session_id: [u8; 16],
+}
+
+// Shared owner for both concurrently polled directions. RefCell is never
+// borrowed across I/O awaits; one bounded charge happens before each
+// nonempty payload operation. Existing carrier windows/deadlines remain.
+struct FlowMeter {
+    gate: RefCell<SessionGate>,
+    channel: ChannelLease,
+    lease: StreamLease,
+    stream_id: u64,
+    start: Instant,
+}
+
+impl FlowMeter {
+    fn new(
+        session: Negotiated,
+        control_stream_id: u64,
+        stream_id: u64,
+        cap: usize,
+    ) -> Result<Self> {
+        let start = Instant::now();
+        let channel = session.channel();
+        let usage = Usage {
+            records: cap as u64,
+            bytes: cap as u64,
+        };
+        let policy = Policy {
+            active_streams: 1,
+            lifetime_streams: 1,
+            per_stream: usage,
+            per_session: usage,
+            lifetime_ms: LIMIT.as_millis() as u64,
+        };
+        let mut gate = SessionGate::new(session, control_stream_id, policy, 0)?;
+        let lease = gate.open(channel, stream_id, FlowKind::Tcp, 0)?;
+        Ok(Self {
+            gate: RefCell::new(gate),
+            channel,
+            lease,
+            stream_id,
+            start,
+        })
+    }
+
+    fn now(&self) -> u64 {
+        self.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
+    }
+
+    fn charge(&self, direction: Direction, bytes: usize) -> Result<()> {
+        // An empty HTTP DATA frame/FIN is not an application TCP payload.
+        if bytes != 0 {
+            self.gate.borrow_mut().charge(
+                self.channel,
+                self.lease,
+                self.stream_id,
+                direction,
+                bytes,
+                self.now(),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn finish(&self, sent: usize, received: usize) -> Result<()> {
+        let mut gate = self.gate.borrow_mut();
+        assert_eq!(gate.usage(Direction::Send).bytes, sent as u64);
+        assert_eq!(gate.usage(Direction::Receive).bytes, received as u64);
+        gate.close(self.channel, self.lease, self.stream_id, self.now())?;
+        assert_eq!(gate.active_streams(), 0);
+        gate.shutdown(self.channel)?;
+        Ok(())
+    }
 }
 
 fn checked_total(current: usize, count: usize) -> Result<usize> {
@@ -103,10 +184,12 @@ pub(super) async fn send_chunk(stream: &mut h2::SendStream<Bytes>, mut data: Byt
 async fn upstream(
     mut body: h2::RecvStream,
     mut tcp: tokio::net::tcp::OwnedWriteHalf,
+    meter: &FlowMeter,
 ) -> Result<usize> {
     let mut total = 0;
     while let Some(data) = body.data().await {
         let data = data?;
+        meter.charge(Direction::Receive, data.len())?;
         total = checked_total(total, data.len())?;
         tcp.write_all(&data).await?;
         // Return the receive window only after the destination accepts data.
@@ -122,6 +205,7 @@ async fn upstream(
 async fn downstream(
     mut tcp: tokio::net::tcp::OwnedReadHalf,
     mut stream: h2::SendStream<Bytes>,
+    meter: &FlowMeter,
 ) -> Result<usize> {
     let mut total = 0;
     let mut buffer = [0; CHUNK];
@@ -131,6 +215,7 @@ async fn downstream(
             stream.send_data(Bytes::new(), true)?;
             return Ok(total);
         }
+        meter.charge(Direction::Send, count)?;
         total = checked_total(total, count)?;
         send_chunk(&mut stream, Bytes::copy_from_slice(&buffer[..count])).await?;
     }
@@ -138,6 +223,7 @@ async fn downstream(
 
 async fn relay_tunnel(
     negotiated: Negotiated,
+    control_stream_id: u64,
     request: Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
     local_target: SocketAddr,
@@ -147,6 +233,8 @@ async fn relay_tunnel(
     let request = Request::from_parts(parts, ());
     let mut grant = ConnectGrant::new(local_target)?;
     let target = grant.admit(negotiated.selected(), &request)?;
+    let stream_id = u64::from(body.stream_id().as_u32());
+    let meter = FlowMeter::new(negotiated, control_stream_id, stream_id, MAX_BYTES)?;
     // Target is the host-provided numeric loopback address, not parsed from
     // request data. Count the attempt before the only dial in this adapter.
     dials.set(dials.get() + 1);
@@ -154,7 +242,11 @@ async fn relay_tunnel(
     let (read, write) = tcp.into_split();
     let response = Response::builder().status(StatusCode::OK).body(())?;
     let stream = respond.send_response(response, false)?;
-    let (received, sent) = tokio::try_join!(upstream(body, write), downstream(read, stream))?;
+    let (received, sent) = tokio::try_join!(
+        upstream(body, write, &meter),
+        downstream(read, stream, &meter)
+    )?;
+    meter.finish(sent, received)?;
     Ok(RelayReceipt {
         sent,
         received,
@@ -183,6 +275,7 @@ async fn relay_data(
         .handshake(tls)
         .await?;
     let (request, respond) = h2.accept().await.ok_or(FixtureError::Closed)??;
+    let control_stream_id = u64::from(request.body().stream_id().as_u32());
     let control = relay_request(request, respond, TCP_CONNECT);
     tokio::pin!(control);
     let negotiated = tokio::select! {
@@ -199,7 +292,14 @@ async fn relay_data(
     // This fixture grants only one tunnel. Start graceful shutdown while
     // that stream is still active, so no later request becomes a dial.
     h2.graceful_shutdown();
-    let transfer = relay_tunnel(negotiated, request, respond, target, dials);
+    let transfer = relay_tunnel(
+        negotiated,
+        control_stream_id,
+        request,
+        respond,
+        target,
+        dials,
+    );
     tokio::pin!(transfer);
     let receipt = tokio::select! {
         biased;
@@ -222,7 +322,7 @@ fn payload(size: usize) -> Vec<u8> {
 async fn client_control(
     h2: &mut h2::client::SendRequest<Bytes>,
     mode: TunnelMode,
-) -> Result<Negotiated> {
+) -> Result<(Negotiated, u64)> {
     let channel = ChannelLease::from_host(
         NonZeroU64::new(1).unwrap(),
         Carrier::Http2Capsules,
@@ -244,15 +344,19 @@ async fn client_control(
         .header(header::CONTENT_LENGTH, HELLO_LEN)
         .body(())?;
     let (response, mut send) = h2.send_request(request, false)?;
+    let control_stream_id = u64::from(send.stream_id().as_u32());
     send.send_data(Bytes::copy_from_slice(&control.request()), true)?;
     let response = response.await?;
     if response.status() != StatusCode::OK || !exact_headers(response.headers(), ACCEPT_LEN) {
         return Err(FixtureError::Request);
     }
-    Ok(control.complete(
-        channel,
-        &fixed_body::<ACCEPT_LEN>(response.into_body()).await?,
-    )?)
+    Ok((
+        control.complete(
+            channel,
+            &fixed_body::<ACCEPT_LEN>(response.into_body()).await?,
+        )?,
+        control_stream_id,
+    ))
 }
 
 fn connect_request(target: SocketAddr, mode: TunnelMode) -> Result<Request<()>> {
@@ -294,7 +398,7 @@ async fn client_data(
             response.await?;
             return Err(FixtureError::Request);
         }
-        let session = client_control(&mut h2, mode).await?;
+        let (session, control_stream_id) = client_control(&mut h2, mode).await?;
         // Wait for the previous POST stream's completion / peer stream limit.
         let mut sender = h2.clone().ready().await?;
         let (response, mut stream) = sender.send_request(connect_request(target, mode)?, false)?;
@@ -304,6 +408,15 @@ async fn client_data(
         {
             return Err(FixtureError::Request);
         }
+        let stream_id = u64::from(stream.stream_id().as_u32());
+        let cap = if matches!(mode, TunnelMode::Oversized) {
+            MAX_BYTES + 1 // explicit adversarial fixture to test relay limit
+        } else if matches!(mode, TunnelMode::ClientBudget) {
+            4 * CHUNK
+        } else {
+            MAX_BYTES
+        };
+        let meter = FlowMeter::new(session, control_stream_id, stream_id, cap)?;
         let mut recv = response.into_body();
         let size = if matches!(mode, TunnelMode::Oversized) {
             MAX_BYTES + 1
@@ -313,6 +426,7 @@ async fn client_data(
         let expected = payload(size);
         let send = async {
             for bytes in expected.chunks(CHUNK) {
+                meter.charge(Direction::Send, bytes.len())?;
                 send_chunk(&mut stream, Bytes::copy_from_slice(bytes)).await?;
             }
             stream.send_data(Bytes::new(), true)?;
@@ -322,6 +436,7 @@ async fn client_data(
             let mut bytes = Vec::with_capacity(MAX_BYTES);
             while let Some(data) = recv.data().await {
                 let data = data?;
+                meter.charge(Direction::Receive, data.len())?;
                 checked_total(bytes.len(), data.len())?;
                 bytes.extend_from_slice(&data);
                 recv.flow_control().release_capacity(data.len())?;
@@ -335,6 +450,7 @@ async fn client_data(
         if bytes != expected {
             return Err(FixtureError::Body);
         }
+        meter.finish(sent, bytes.len())?;
         confirmed.send(()).map_err(|_| FixtureError::Closed)?;
         Ok(TunnelReceipt {
             session,
@@ -343,13 +459,26 @@ async fn client_data(
             bytes,
         })
     };
-    let (receipt, shutdown) = tokio::join!(work, driver);
-    let receipt = receipt?;
-    shutdown?;
-    Ok(receipt)
+    let mut work = Box::pin(work);
+    let mut driver = Box::pin(driver);
+    tokio::select! {
+        biased;
+        result = &mut work => {
+            let receipt = result?;
+            drop(work);
+            driver.await?;
+            Ok(receipt)
+        }
+        closed = &mut driver => {
+            // If transport failed, no further stream progress is possible.
+            // Return its actual error rather than awaiting a stranded stream.
+            closed?;
+            work.await
+        }
+    }
 }
 
-async fn echo(listener: TcpListener) -> Result<usize> {
+async fn echo(listener: TcpListener, observed: Rc<Cell<usize>>) -> Result<usize> {
     let (mut socket, peer) = listener.accept().await?;
     if !peer.ip().is_loopback() {
         return Err(FixtureError::Request);
@@ -362,6 +491,11 @@ async fn echo(listener: TcpListener) -> Result<usize> {
             socket.shutdown().await?;
             return Ok(total);
         }
+        // Count actual target reads before the write or a rejection error.
+        // A deliberate relay cancellation can reset this socket while the
+        // echo is writing; do not lose the independent delivery receipt.
+        let next = total.checked_add(read).ok_or(FixtureError::Body)?;
+        observed.set(next);
         total = checked_total(total, read)?;
         socket.write_all(&buffer[..read]).await?;
     }
@@ -372,6 +506,7 @@ struct Outcome {
     relay: Result<RelayReceipt>,
     dials: usize,
     echo: Option<Result<usize>>,
+    echo_observed: usize,
 }
 
 async fn exercise(mode: TunnelMode) -> Outcome {
@@ -391,6 +526,7 @@ async fn exercise(mode: TunnelMode) -> Outcome {
     let relay_owner = Rc::new(std::cell::RefCell::new(relay));
     drop(relay_listener);
     let dials = Rc::new(Cell::new(0));
+    let observed = Rc::new(Cell::new(0));
     let (tx, rx) = tokio::sync::oneshot::channel();
 
     let linked = async {
@@ -435,16 +571,16 @@ async fn exercise(mode: TunnelMode) -> Outcome {
     };
     timeout(LIMIT, async {
         tokio::pin!(linked);
-        let echo = echo(target_listener);
+        let echo = echo(target_listener, observed.clone());
         tokio::pin!(echo);
         tokio::select! {
             result = &mut linked => {
                 let echo_result = if dials.get() > 0 { Some(echo.await) } else { None };
-                Outcome { client: result.0, relay: result.1, dials: dials.get(), echo: echo_result }
+                Outcome { client: result.0, relay: result.1, dials: dials.get(), echo: echo_result, echo_observed: observed.get() }
             }
             result = &mut echo => {
                 let (client, relay) = linked.await;
-                Outcome { client, relay, dials: dials.get(), echo: Some(result) }
+                Outcome { client, relay, dials: dials.get(), echo: Some(result), echo_observed: observed.get() }
             }
         }
     })
@@ -466,6 +602,7 @@ async fn standard_connect_transfers_exact_tcp_bytes_with_backpressure_and_half_c
     assert_eq!(relay.sent, MAX_BYTES);
     assert_eq!(relay.received, MAX_BYTES);
     assert_eq!(outcome.echo.unwrap().unwrap(), MAX_BYTES);
+    assert_eq!(outcome.echo_observed, MAX_BYTES);
 }
 
 #[tokio::test]
@@ -480,6 +617,28 @@ async fn premature_connect_wrong_authority_or_missing_capability_never_dials() {
         assert!(outcome.relay.is_err());
         assert_eq!(outcome.dials, 0);
         assert!(outcome.echo.is_none());
+        assert_eq!(outcome.echo_observed, 0);
+    }
+}
+
+fn assert_refused_target(outcome: Outcome, cap: usize) {
+    // This is a negative-path receipt, never a successful echo. Budget
+    // refusal may close/reset the socket while the echo writes. Preserve
+    // error type and independently check actual reads, including any
+    // bytes received before the transport abort.
+    assert!(outcome.echo_observed <= cap);
+    match outcome.echo.expect("target was dialed") {
+        Ok(bytes) => assert_eq!(bytes, outcome.echo_observed),
+        Err(FixtureError::Io(error)) => assert!(
+            matches!(
+                error.kind(),
+                io::ErrorKind::ConnectionReset
+                    | io::ErrorKind::ConnectionAborted
+                    | io::ErrorKind::BrokenPipe
+            ),
+            "unexpected target I/O failure: {error:?}"
+        ),
+        Err(error) => panic!("unexpected target failure: {error:?}"),
     }
 }
 
@@ -487,9 +646,24 @@ async fn premature_connect_wrong_authority_or_missing_capability_never_dials() {
 async fn oversized_payload_is_refused_before_forwarding_over_budget() {
     let outcome = exercise(TunnelMode::Oversized).await;
     assert!(outcome.client.is_err());
-    assert!(matches!(outcome.relay, Err(FixtureError::Body)));
+    assert!(matches!(
+        &outcome.relay,
+        Err(FixtureError::Resource(ResourceError::Budget))
+    ));
     assert_eq!(outcome.dials, 1);
-    assert!(outcome.echo.unwrap().unwrap() <= MAX_BYTES);
+    assert_refused_target(outcome, MAX_BYTES);
+}
+
+#[tokio::test]
+async fn client_tcp_byte_limit_refuses_before_queueing_excess_data() {
+    let outcome = exercise(TunnelMode::ClientBudget).await;
+    assert!(matches!(
+        &outcome.client,
+        Err(FixtureError::Resource(ResourceError::Budget))
+    ));
+    assert!(outcome.relay.is_err());
+    assert_eq!(outcome.dials, 1);
+    assert_refused_target(outcome, 4 * CHUNK);
 }
 
 #[test]

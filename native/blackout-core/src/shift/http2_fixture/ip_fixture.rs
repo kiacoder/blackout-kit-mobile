@@ -3,6 +3,7 @@
 //! in-memory virtual endpoint. There is no TUN, raw socket, kernel route,
 //! DNS lookup, external forwarding or production IP capability.
 
+use super::super::resources::{Direction, FlowKind, Policy, ResourceError, SessionGate, Usage};
 use super::udp_fixture::{
     datagram_payload, has_capsules, send_capsule, CapsuleReader, CAPSULE_HEADER,
 };
@@ -14,7 +15,7 @@ use smoltcp::{
         Ipv6Repr, UdpPacket, UdpRepr,
     },
 };
-use std::{cell::Cell, rc::Rc};
+use std::{cell::Cell, rc::Rc, time::Instant};
 use tokio::sync::{mpsc, oneshot};
 
 const PATH: &str = "/.well-known/masque/ip/*/17/";
@@ -46,6 +47,40 @@ enum IpMode {
     Oversized,
     CountLimit,
     ByteLimit,
+    ClientBudget,
+}
+
+fn flow_policy(mode: IpMode, client: bool) -> Policy {
+    // The explicit adversarial fixture modes intentionally allow one extra
+    // packet or maximum packet worth of bytes on the client only, to test
+    // independent relay refusal before virtual delivery.
+    let records = if client && matches!(mode, IpMode::ClientBudget) {
+        4
+    } else if client && matches!(mode, IpMode::CountLimit) {
+        MAX_PACKETS + 1
+    } else {
+        MAX_PACKETS
+    };
+    let bytes = if client && matches!(mode, IpMode::ByteLimit) {
+        MAX_BYTES + MAX_PACKET
+    } else {
+        MAX_BYTES
+    };
+    let usage = Usage {
+        records: records as u64,
+        bytes: bytes as u64,
+    };
+    Policy {
+        active_streams: 1,
+        lifetime_streams: 1,
+        per_stream: usage,
+        per_session: usage,
+        lifetime_ms: LIMIT.as_millis() as u64,
+    }
+}
+
+fn elapsed_ms(start: Instant) -> u64 {
+    start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -313,12 +348,23 @@ struct IpReceipt {
 
 async fn relay_packets(
     session: Negotiated,
+    control_stream_id: u64,
     request: Request<h2::RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
     jobs: mpsc::Sender<PacketJob>,
 ) -> Result<IpReceipt> {
     let (parts, body) = request.into_parts();
     check_request(session.selected(), &Request::from_parts(parts, ()))?;
+    let start = Instant::now();
+    let channel = session.channel();
+    let stream_id = u64::from(body.stream_id().as_u32());
+    let mut gate = SessionGate::new(
+        session,
+        control_stream_id,
+        flow_policy(IpMode::Valid, false),
+        0,
+    )?;
+    let flow = gate.open(channel, stream_id, FlowKind::IpCapsule, elapsed_ms(start))?;
     let response = Response::builder()
         .status(StatusCode::OK)
         .header(CAPSULE_HEADER, "?1")
@@ -329,6 +375,14 @@ async fn relay_packets(
     let mut received = PacketBudget::default();
     let mut sent = PacketBudget::default();
     while let Some(bytes) = reader.next_datagram().await? {
+        gate.charge(
+            channel,
+            flow,
+            stream_id,
+            Direction::Receive,
+            bytes.len(),
+            elapsed_ms(start),
+        )?;
         received.admit(&bytes, limit)?;
         let bytes = routed(bytes, false)?;
         let (tx, rx) = oneshot::channel();
@@ -336,10 +390,34 @@ async fn relay_packets(
             .await
             .map_err(|_| FixtureError::Closed)?;
         let reply = routed(rx.await.map_err(|_| FixtureError::Closed)??, true)?;
+        gate.charge(
+            channel,
+            flow,
+            stream_id,
+            Direction::Send,
+            reply.len(),
+            elapsed_ms(start),
+        )?;
         sent.admit(&reply, limit)?;
         send_capsule(&mut stream, datagram_payload(&reply, limit)?).await?;
     }
     stream.send_data(Bytes::new(), true)?;
+    gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+    assert_eq!(
+        gate.usage(Direction::Receive),
+        Usage {
+            records: received.count as u64,
+            bytes: received.bytes as u64
+        }
+    );
+    assert_eq!(
+        gate.usage(Direction::Send),
+        Usage {
+            records: sent.count as u64,
+            bytes: sent.bytes as u64
+        }
+    );
+    gate.shutdown(channel)?;
     Ok(IpReceipt {
         received,
         sent,
@@ -368,12 +446,13 @@ async fn relay_ip(
         .handshake(tls)
         .await?;
     let (request, respond) = h2.accept().await.ok_or(FixtureError::Closed)??;
+    let control_stream_id = u64::from(request.body().stream_id().as_u32());
     let control = relay_request(request, respond, CONNECT_IP);
     tokio::pin!(control);
     let session = tokio::select! { biased; result = &mut control => result?, _ = h2.accept() => return Err(FixtureError::Request) };
     let (request, respond) = h2.accept().await.ok_or(FixtureError::Closed)??;
     h2.graceful_shutdown();
-    let transfer = relay_packets(session, request, respond, jobs);
+    let transfer = relay_packets(session, control_stream_id, request, respond, jobs);
     tokio::pin!(transfer);
     let receipt = tokio::select! { biased; result = &mut transfer => result?, _ = h2.accept() => return Err(FixtureError::Request) };
     let (confirmed, closed) = tokio::join!(confirmed, poll_fn(|cx| h2.poll_closed(cx)));
@@ -386,7 +465,7 @@ fn packets(mode: IpMode) -> Vec<Vec<u8>> {
     let cases = match mode {
         IpMode::CountLimit => vec![(false, 0); MAX_PACKETS + 1],
         IpMode::ByteLimit => vec![(true, 1352); MAX_BYTES / MAX_PACKET + 1],
-        IpMode::Valid => vec![
+        IpMode::Valid | IpMode::ClientBudget => vec![
             (false, 0),
             (true, 0),
             (false, 1),
@@ -502,6 +581,7 @@ async fn client_ip(
             .header(header::CONTENT_LENGTH, HELLO_LEN)
             .body(())?;
         let (response, mut stream) = h2.send_request(headers, false)?;
+        let control_stream_id = u64::from(stream.stream_id().as_u32());
         stream.send_data(Bytes::copy_from_slice(&control.request()), true)?;
         let response = response.await?;
         if response.status() != StatusCode::OK || !exact_headers(response.headers(), ACCEPT_LEN) {
@@ -536,6 +616,10 @@ async fn client_ip(
         if response.status() != StatusCode::OK || !has_capsules(response.headers()) {
             return Err(FixtureError::Request);
         }
+        let start = Instant::now();
+        let stream_id = u64::from(stream.stream_id().as_u32());
+        let mut gate = SessionGate::new(session, control_stream_id, flow_policy(mode, true), 0)?;
+        let flow = gate.open(channel, stream_id, FlowKind::IpCapsule, elapsed_ms(start))?;
         let mut reader = CapsuleReader::with_limit(response.into_body(), MAX_PACKET)?;
         let mut received = PacketBudget::default();
         let mut sent = PacketBudget::default();
@@ -548,10 +632,26 @@ async fn client_ip(
                 encoded.extend_from_slice(&bytes);
                 encoded
             } else {
+                gate.charge(
+                    channel,
+                    flow,
+                    stream_id,
+                    Direction::Send,
+                    bytes.len(),
+                    elapsed_ms(start),
+                )?;
                 datagram_payload(&bytes, MAX_PACKET)?
             };
             send_capsule(&mut stream, encoded).await?;
             let reply = reader.next_datagram().await?.ok_or(FixtureError::Closed)?;
+            gate.charge(
+                channel,
+                flow,
+                stream_id,
+                Direction::Receive,
+                reply.len(),
+                elapsed_ms(start),
+            )?;
             let original = parse(&bytes)?;
             let response = parse(&reply)?;
             validate_route(&response, true)?;
@@ -569,6 +669,22 @@ async fn client_ip(
         if reader.next_datagram().await?.is_some() {
             return Err(FixtureError::Body);
         }
+        gate.close(channel, flow, stream_id, elapsed_ms(start))?;
+        assert_eq!(
+            gate.usage(Direction::Receive),
+            Usage {
+                records: received.count as u64,
+                bytes: received.bytes as u64
+            }
+        );
+        assert_eq!(
+            gate.usage(Direction::Send),
+            Usage {
+                records: sent.count as u64,
+                bytes: sent.bytes as u64
+            }
+        );
+        gate.shutdown(channel)?;
         confirmed.send(()).map_err(|_| FixtureError::Closed)?;
         Ok(IpReceipt {
             received,
@@ -716,7 +832,10 @@ async fn ip_packet_count_and_byte_ceilings_are_enforced_before_virtual_delivery(
     for mode in [IpMode::CountLimit, IpMode::ByteLimit] {
         let outcome = exercise(mode).await;
         assert!(outcome.client.is_err());
-        assert!(matches!(outcome.relay, Err(FixtureError::Body)));
+        assert!(matches!(
+            outcome.relay,
+            Err(FixtureError::Resource(ResourceError::Budget))
+        ));
         assert!(outcome.delivered.count <= MAX_PACKETS);
         assert!(outcome.delivered.bytes <= MAX_BYTES);
         if matches!(mode, IpMode::CountLimit) {
@@ -725,6 +844,23 @@ async fn ip_packet_count_and_byte_ceilings_are_enforced_before_virtual_delivery(
             assert_eq!(outcome.delivered.bytes, MAX_BYTES / MAX_PACKET * MAX_PACKET);
         }
     }
+}
+
+#[tokio::test]
+async fn client_ip_budget_blocks_fifth_packet_before_virtual_delivery() {
+    let outcome = exercise(IpMode::ClientBudget).await;
+    assert!(matches!(
+        outcome.client,
+        Err(FixtureError::Resource(ResourceError::Budget))
+    ));
+    assert!(outcome.relay.is_err());
+    assert_eq!(
+        outcome.delivered,
+        PacketBudget {
+            count: 4,
+            bytes: 154
+        }
+    );
 }
 
 #[test]

@@ -11,6 +11,8 @@ internal object OpenVpnCandidateProfile {
     private const val REMOTE_WITH_PORT_WORDS = 3
     private const val MAX_IDENTITY_WORDS = 3
     private const val MAX_PORT = 65535
+    private const val IPV4_OCTETS = 4
+    private const val MAX_OCTET = 255
     private val endpoint = Regex("[A-Za-z0-9._:-]+")
     private val decimalPort = Regex("[0-9]+")
     private val inline = setOf("ca", "cert", "key", "tls-auth", "tls-crypt", "tls-crypt-v2")
@@ -68,11 +70,20 @@ internal object OpenVpnCandidateProfile {
     private val safe = Regex("[A-Za-z0-9_:.+/=,@% -]+")
     private val blockText = Regex("[A-Za-z0-9+/=:, -]+")
 
-    fun admits(profile: String): Boolean =
+    /**
+     * Bound upstream is a narrower private fixture: canonical IPv4 literals
+     * only, no implicit bootstrap hostname resolution or endpoint floating.
+     * Existing unbound profile admission and certificate identity verification
+     * are unchanged. IPv6 bound bootstrap needs its own acceptance gate.
+     */
+    fun admits(
+        profile: String,
+        boundUpstream: Boolean = false,
+    ): Boolean =
         try {
             require(profile.length <= MAX_BYTES)
             require(profile.toByteArray(Charsets.UTF_8).size <= MAX_BYTES)
-            val state = Admission()
+            val state = Admission(boundUpstream)
             // Match the Dart gate: only LF and CRLF are accepted line endings.
             profile.splitToSequence('\n').forEach { state.line(it.removeSuffix("\r")) }
             state.complete()
@@ -80,7 +91,9 @@ internal object OpenVpnCandidateProfile {
             false
         }
 
-    private class Admission {
+    private class Admission(
+        private val boundUpstream: Boolean,
+    ) {
         private val seen = mutableSetOf<String>()
         private var block: String? = null
         private var hasContent = false
@@ -119,6 +132,7 @@ internal object OpenVpnCandidateProfile {
             val words = line.split(Regex(" +"))
             val key = words.first()
             require(key in permitted)
+            require(!boundUpstream || key != "float")
             when (key) {
                 "dev", "dev-type" -> {
                     require(words == listOf(key, "tun"))
@@ -141,6 +155,7 @@ internal object OpenVpnCandidateProfile {
                 "remote" -> {
                     require(words.size in 2..MAX_REMOTE_WORDS)
                     require(endpoint.matches(words[1]))
+                    require(!boundUpstream || canonicalIpv4(words[1]))
                     if (words.size >= REMOTE_WITH_PORT_WORDS) require(validPort(words[2]))
                     remote = true
                 }
@@ -149,6 +164,18 @@ internal object OpenVpnCandidateProfile {
         }
 
         fun complete(): Boolean = block == null && remote && tun && server && exactIdentity && authenticationValid()
+
+        /** Pure numeric check; never calls a resolver. Reject ambiguous forms. */
+        private fun canonicalIpv4(value: String): Boolean {
+            val parts = value.split('.')
+            return parts.size == IPV4_OCTETS &&
+                parts.all { part ->
+                    val number = part.toIntOrNull()
+                    number != null && number in 0..MAX_OCTET && part == number.toString()
+                } &&
+                value != "0.0.0.0" &&
+                value != "255.255.255.255"
+        }
 
         private fun validPort(value: String): Boolean {
             val port = value.toIntOrNull() ?: return false

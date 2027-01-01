@@ -16,6 +16,7 @@ internal class OpenVpnTunCallbacks(
     private val service: VpnService,
     private val current: () -> Boolean,
     private val policy: OpenVpnAppPolicy,
+    private val upstreamBinding: BaneSocketBindingGate? = null,
     private val report: (Boolean) -> Unit,
 ) {
     private var builder: VpnService.Builder? = null
@@ -74,7 +75,7 @@ internal class OpenVpnTunCallbacks(
             checkNotNull(builder).setMtu(value)
         }
 
-    fun protect(fd: Int): Boolean = current() && fd >= 0 && service.protect(fd)
+    fun protect(fd: Int): Boolean = current() && fd >= 0 && (upstreamBinding?.protectAndBind(fd) ?: service.protect(fd))
 
     fun establish(): Int =
         try {

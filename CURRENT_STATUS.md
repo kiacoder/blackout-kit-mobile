@@ -174,6 +174,45 @@ keep the real TUN and kill switch in force, and independently attest actual
 route/traffic/protection and cleanup. No production caller, socket binding,
 network change, or automatic recovery has been enabled.
 
+## Android candidate pre-connect binding boundary
+
+On exact f663087 five of eight hosted workflows have passed at the
+22:08 Tehran check (native host, quality, Rust Android, supply chain,
+offline factory). Tests, Go candidate builds and unsigned iOS are still
+running; the next push is held until that checkpoint resolves.
+
+The Android implementation now contains a private, opt-in fixed-network
+socket binding gate and actual Android adapter. It duplicates a borrowed
+engine descriptor, protects the duplicate through VpnService, binds that
+same socket to the selected Network with Network.bindSocket(FileDescriptor),
+closes only the duplicate, and rechecks the local owner lease and network
+eligibility throughout, including after cleanup. Unknown, missing, restricted,
+VPN or mismatched/ambiguous physical transports are refused. Cellular
+always requires separate cellular and metered consent even when reported
+unmetered; unknown cost must not be represented as free. No process-wide
+binding, default-network fallback, radio request or unprotected retry.
+Native OpenVPN's existing pre-connect protection callback can use this
+optional gate; cancel and worker teardown close it. Normal callers pass no
+gate and retain the original protection behavior. The private bound-profile
+admission also requires canonical IPv4 literal remotes, refuses hostname
+bootstrap/IPv6 literals/ambiguous numeric forms and endpoint floating,
+and preserves exact server certificate identity verification. Bound IPv6
+and authenticated DNS bootstrap are separate future acceptance work, not
+removed from the normal profile path.
+
+Local Windows Android debug JVM gate passed **173/173 tests**, 29 suites,
+zero failures/errors/skips; includes 13 binding lifecycle/failure tests,
+4 capability/consent tests, and 2 new bound-profile admission tests.
+Debug AndroidTest Java compilation passed; full pinned ktlint and Detekt
+passed after splitting test cases rather than suppressing rules. Android
+narrow API source-list gate updated to include both new classes.
+No physical device test, APK installation, live connection or actual
+Network.bindSocket execution was performed. The default service still
+constructs the backend without this gate. Do not advertise handover or
+claim leak prevention from local callback success; actual socket/DNS
+coverage, device proof, TUN continuity and metadata publication remain
+release blockers.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

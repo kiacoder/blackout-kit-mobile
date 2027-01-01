@@ -105,6 +105,19 @@ Use a borrowed descriptor via
 original fd. Actual socket protection, pre-connect binding, DNS path,
 generation and cleanup must be proven before enabling an engine capability.
 
+**Android boundary checkpoint (2027-01-01):** BaneSocketBindingGate and
+BaneAndroidSocketBinding implement descriptor duplication, protection and
+pre-connect per-socket Network binding with a fixed eligible physical
+network and repeatedly checked owner lease. OpenVPN's existing callback
+accepts an optional, host-only gate; normal construction does not pass it.
+The candidate requires canonical IPv4 literal remotes and exact certificate
+identity, not an implicit default DNS lookup. It fails closed rather than
+falling back when binding or protection is rejected. There is no runtime
+capability advertisement, radio request, device installation, or per-path
+traffic claim. Full Android JVM 173/173 and Kotlin quality pass; physical
+Android binding, all-socket/DNS coverage, actual route attestation and safe
+metadata/kill-switch continuity remain required.
+
 The real-world user reports below are acceptance scenarios, not confirmed
 causes or claims already solved by the software.
 

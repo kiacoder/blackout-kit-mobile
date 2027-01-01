@@ -80,6 +80,42 @@ class OpenVpnCandidateProfileTest {
     }
 
     @Test
+    fun boundUpstreamRequiresAllRemotesToBeCanonicalIpv4Literals() {
+        val literal = profile.replace("fixture.test", "192.0.2.10")
+        assertTrue(OpenVpnCandidateProfile.admits(literal, boundUpstream = true))
+        assertTrue(
+            OpenVpnCandidateProfile.admits(literal + "remote 198.51.100.20 443 tcp-client\n", boundUpstream = true),
+        )
+        assertTrue(OpenVpnCandidateProfile.admits(profile))
+        assertFalse(OpenVpnCandidateProfile.admits(profile, boundUpstream = true))
+        for (remote in listOf(
+            "backup.example",
+            "2001:db8::1",
+            "127.1",
+            "0x7f000001",
+            "192.000.2.10",
+            "192.0.2.256",
+            "0.0.0.0",
+            "255.255.255.255",
+        )) {
+            assertFalse(OpenVpnCandidateProfile.admits(literal + "remote $remote 443\n", boundUpstream = true))
+        }
+    }
+
+    @Test
+    fun boundUpstreamDoesNotRelaxCertificateIdentityOrPermitFloatingEndpoint() {
+        val literal = profile.replace("fixture.test", "192.0.2.10")
+        assertFalse(
+            OpenVpnCandidateProfile.admits(
+                literal.replace("verify-x509-name fixture name\n", ""),
+                boundUpstream = true,
+            ),
+        )
+        assertFalse(OpenVpnCandidateProfile.admits(literal + "float\n", boundUpstream = true))
+        assertTrue(OpenVpnCandidateProfile.admits(literal + "float\n"))
+    }
+
+    @Test
     fun rejectsMissingVerificationAndMalformedBlocks() {
         assertFalse(OpenVpnCandidateProfile.admits(profile.replace("remote-cert-tls server\n", "")))
         assertFalse(OpenVpnCandidateProfile.admits(profile.replace("verify-x509-name fixture name\n", "")))

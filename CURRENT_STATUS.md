@@ -523,6 +523,30 @@ direction exact. Peer count/byte refusal and separate four-record client
 budget verified (four packets/154 bytes reached virtual endpoint). No
 TUN, raw sockets, general routing, external target or runtime promotion.
 
+## Shift reliable HTTP/3 CONNECT TCP
+
+The real QUIC/TLS1.3 mutual-authenticated H3 fixture now also opens a
+separate standard authority-form CONNECT TCP request after the control
+POST on the same connection, limited to one host-owned numeric loopback
+TCP echo socket. Actual H3 settings decoded, exact server validation and
+enrolled client identity retained, 0-RTT/resumption disabled. No extended
+CONNECT or unreliable datagrams required for this TCP path. Shared session
+gate excludes the actual control request ID, validates the data stream
+and budgets both directions before forwarding. Client and relay each use
+1024-byte application chunks and 4096-byte QUIC per-stream receive window,
+with concurrent half-close, finite connection/stream bounds and no
+unbounded queue. Exact 65,536 bytes each way and clean H3_NO_ERROR.
+
+CONNECT before control, wrong authority and missing capability refuse with
+zero TCP dials. Client 4KiB and adversarial relay 64KiB caps each reject
+excess traffic before queueing/delivery; independent target read receipts
+verify caps even on explicit cancellation. Three H3 TCP tests passed 20
+consecutive runs (60/60), full locked offline Rust 90/90, Clippy all-targets
+-D warnings and rustfmt pass. No dependency changes. This is local H3 TCP
+proof, not deployed mobile VPN or measured throughput/thermal evidence.
+Exact 4ee508e draft CI six of eight succeeded, native Go/iOS still running
+when checked. No additional push, merge or release.
+
 Historical checkpoints follow.
 
 # Current status — 2026-12-02

@@ -490,6 +490,41 @@ formatting checked. No dependencies or lock change. The H2 fixture paths
 are now covered by the shared gate; H3 TCP/IP, actual protected routing and
 device/thermal/throughput qualification remain open.
 
+## Authenticated reliable H3 TCP CONNECT (2027-01-01)
+
+The private http3_fixture/tcp_fixture.rs uses real Quinn and H3 with the
+existing temporary CA/server/client certificates, validated server name
+and exact enrolled client leaf, actual h3 ALPN and decoded peer settings,
+no 0-RTT or resumed sessions. After the fixed authenticated control POST,
+a separate standard authority-form CONNECT request on that same QUIC
+connection authorizes only the test-created numeric loopback TCP echo
+socket. No capsule header, extended CONNECT, arbitrary destination, DNS
+or unreliable datagram for TCP. Only the independently supplied socket is
+dialed, never a peer-provided address.
+
+Both sides register actual H3 request IDs in one shared session gate
+(excluding the control ID), charge before TCP write, application delivery
+or H3 DATA send and close the ledger on success. Receive boundaries may
+split/coalesce; application reservations split at 1024 bytes. Client and
+relay process both directions concurrently with no gate borrow across
+await, use two QUIC bidirectional stream slots, 4096 byte per-stream receive
+window, 32KiB connection receive window, finite deadline and explicit FIN.
+Exactly 65,536 deterministic payload bytes each direction and clean
+H3_NO_ERROR/endpoint idle. No direct fallback or public listener.
+
+Negative request prior to control, wrong authority and missing capability
+fail before any TCP dial. Independent client 4KiB and relay 64KiB budget
+refusals are explicit; the deliberate relay test client offers 65,537
+bytes only to test that the relay rejects excess. Independent target read
+count is checked before echo write, including cancelled connections.
+No arbitrary I/O error, timeout or refused request is classified as
+successful. Three focused H3 TCP tests repeated 20 times (60/60);
+full locked offline Rust 90/90, Clippy all-targets -D warnings and
+formatting checks passed. No dependency/lock change, OS tunnel, mobile
+routing or release capability. Remaining real H3 IP and default-off
+host transport adapter, protected socket enforcement and physical device
+tests are separate gates.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests

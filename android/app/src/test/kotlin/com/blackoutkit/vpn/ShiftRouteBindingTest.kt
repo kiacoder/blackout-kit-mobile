@@ -7,6 +7,9 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 class ShiftRouteBindingTest {
     private class Fixture {
@@ -18,6 +21,8 @@ class ShiftRouteBindingTest {
         var registerResult = 41L
         var revokeResult = true
         var onBind: () -> Unit = {}
+        var onRegister: (ShiftRouteBinding) -> Unit = {}
+        var onRevoke: () -> Unit = {}
         var registered: ShiftRouteBinding? = null
         val gate =
             BaneSocketBindingGate(
@@ -55,6 +60,7 @@ class ShiftRouteBindingTest {
                 ): Long {
                     events.add("register")
                     registered = callback
+                    onRegister(callback)
                     assertEquals(7L, generation)
                     assertArrayEquals(this@Fixture.address, address)
                     assertEquals(443, port)
@@ -64,6 +70,7 @@ class ShiftRouteBindingTest {
 
                 override fun revoke(handle: Long): Boolean {
                     events.add("revoke:$handle")
+                    onRevoke()
                     return revokeResult
                 }
             }
@@ -150,6 +157,63 @@ class ShiftRouteBindingTest {
         assertNull(route.nativeHandle())
         assertFalse(route.protectAndBind(19, 7, f.address, 443))
         assertEquals(listOf("register", "revoke:41"), f.events)
+        f.revokeResult = true
+        route.close()
+        route.close()
+        assertEquals(listOf("register", "revoke:41", "revoke:41"), f.events)
+    }
+
+    @Test
+    fun closeDuringRegistrationRevokesLateNativeHandle() {
+        val f = Fixture()
+        f.onRegister = { it.close() }
+        assertNull(f.create())
+        val rejected = checkNotNull(f.registered)
+        assertNull(rejected.nativeHandle())
+        assertFalse(rejected.protectAndBind(19, 7, f.address, 443))
+        assertEquals(listOf("register", "revoke:41"), f.events)
+    }
+
+    @Test
+    fun concurrentCloseAndReentrantBindCloseDoNotDeadlock() {
+        val f = Fixture()
+        val route = checkNotNull(f.create())
+        val enteredBind = CountDownLatch(1)
+        val enteredRevoke = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        f.onRevoke = { enteredRevoke.countDown() }
+        f.onBind = {
+            enteredBind.countDown()
+            check(enteredRevoke.await(5, TimeUnit.SECONDS))
+            route.close()
+        }
+        val binding =
+            Thread {
+                try {
+                    assertFalse(route.protectAndBind(19, 7, f.address, 443))
+                } catch (error: Throwable) {
+                    failure.set(error)
+                }
+            }.apply { isDaemon = true }
+        val closing =
+            Thread {
+                try {
+                    route.close()
+                } catch (error: Throwable) {
+                    failure.set(error)
+                }
+            }.apply { isDaemon = true }
+
+        binding.start()
+        assertTrue(enteredBind.await(5, TimeUnit.SECONDS))
+        closing.start()
+        binding.join(5_000)
+        closing.join(5_000)
+        assertFalse("binding thread deadlocked", binding.isAlive)
+        assertFalse("closing thread deadlocked", closing.isAlive)
+        assertNull(failure.get())
+        assertNull(route.nativeHandle())
+        assertEquals(1, f.events.count { it == "revoke:41" })
     }
 
     @Test

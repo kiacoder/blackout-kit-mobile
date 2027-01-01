@@ -129,31 +129,47 @@ internal class ShiftRouteBinding private constructor(
     /** Host must close on network loss, permission withdrawal, expiry, or
      * service teardown; fail closed before asking native to revoke scopes.
      */
-    @Synchronized
     override fun close() {
-        if (!closed.compareAndSet(false, true)) return
-        val previous = handle
-        handle = 0L
+        closed.set(true)
         try {
-            if (previous > 0) {
-                // Idempotent native acknowledgement means no owner remains.
-                check(native.revoke(previous)) { "Shift route revocation unconfirmed" }
-            }
+            revokeNative()
         } finally {
+            // Never hold this binding's monitor while waiting for the gate:
+            // an in-flight gate callback may itself be closing the route.
             gate.close()
+        }
+    }
+
+    @Synchronized
+    private fun revokeNative() {
+        val previous = handle
+        if (previous > 0) {
+            // Retain an unconfirmed handle for cleanup retry, but never
+            // expose it through nativeHandle or admit another callback.
+            check(native.revoke(previous)) { "Shift route revocation unconfirmed" }
+            handle = 0L
         }
     }
 
     private fun register(expiresMs: Long): Boolean {
         if (closed.get()) return false
-        handle =
+        val registered =
             try {
                 native.register(this, generation, endpoint.copyOf(), port, expiresMs)
             } catch (_: UnsatisfiedLinkError) {
                 // Default builds intentionally have no Shift JNI symbols.
                 0L
             }
-        return handle > 0
+        return if (registered > 0) {
+            // Close may have run during native registration. Publish for cleanup
+            // but never admit a handle after the callback has been invalidated.
+            synchronized(this) { handle = registered }
+            val admitted = !closed.get()
+            if (!admitted) close()
+            admitted
+        } else {
+            false
+        }
     }
 
     companion object {

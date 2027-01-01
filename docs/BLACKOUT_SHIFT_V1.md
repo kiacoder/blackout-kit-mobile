@@ -744,6 +744,22 @@ remain separate. Ruff, Python staging unit tests and Kotlin strict checks
 passed. Host Rust with shift-private-probe 108/108 and Clippy all-targets
 -D warnings passed. No dependency/lock changes, no production package change.
 
+## Route registration and teardown concurrency
+
+Before wiring the private binder into an active service session, close now
+invalidates callback admission immediately, retains unacknowledged native
+handles for retry, and never holds its binding monitor while waiting on the
+borrowed-descriptor gate. A native registration returning after reentrant
+close is revoked rather than published. The concurrent JVM regression
+forces a gate callback to close reentrantly while another thread is
+revoking the same route, verifies both threads complete and exactly one
+successful native revoke; a separate regression closes during
+registration. Failed revoke is retried without making the handle usable.
+All 182 Android JVM tests (30 suites, including nine route binding tests)
+passed; pinned Kotlin formatting and strict Detekt passed. No native ABI
+changes, device traffic or app activation. Active service ticket/network
+loss ownership is still a separate integration gate.
+
 ## Evidence and next gates
 
 The Rust control module is native/blackout-core/src/shift.rs and its tests
